@@ -1,0 +1,311 @@
+# MPS-10 Bank Editor — GUI Guide
+
+A Tkinter editor for the Korg MINIMA PD-10 (MPS-10) **"ALL DATA" user bank**,
+exposing every documented editable parameter for **Samples, Instruments, Kits
+and Categories**. This guide explains the GUI, where the files live, and what
+we have reverse-engineered so far. For the full binary-format reference see
+[`korgmps10.md`](korgmps10.md).
+
+---
+
+## 1. Quick start
+
+```bash
+# One-time: point the tools at your bank export, then edit korgmps10_dir inside
+cp settings.example.json settings.json
+
+cd /path/to/korgmps10        # this project's folder
+python3 mps10_gui.py
+```
+
+No third-party packages — only the Python standard library (tkinter, struct,
+wave). On launch the editor **takes a backup of the bank before anything else**,
+so a restore point always exists on disk prior to any edit.
+
+Run the test suite any time:
+
+```bash
+python3 tests/run_all.py        # 51 tests
+```
+
+---
+
+## 2. Where everything lives
+
+### Project code — this folder
+
+| File | Purpose |
+|---|---|
+| `mps10_gui.py` | The GUI editor (this document's subject) |
+| `mps10_format.py` | Data model: record layouts, namespaces, enums, typed `get_field`/`set_field`, record-creation helpers (`find_free_slot`, `create_sample_record`, `create_instrument_record`), the `recompute_checksum()` hook |
+| `mps10_backup.py` | Backup layer: snapshot all `.dat` files with a manifest + content hash |
+| `backup_bank.py` | Manual backup CLI (`--list`, `--force`) |
+| `tests/` | 51-test `unittest` suite (`run_all.py`, `helpers.py`, `test_format/bank/checksum/gui/create/gui_workflows.py`) |
+| `korgmps10.md` | Technical notes: binary format, checksum investigation, §14 backups & tests |
+| `analyze.py`, `decode_dat.py`, `decode_kit.py` | Reverse-engineering / decoding helpers |
+| `checksum_battery.py`, `checksum_solve.py` | Checksum cracking attempts (all failed — see §7) |
+| `extract_pdfs.py` | Pulls text out of the Korg PDF manuals |
+| `mps10_settings.py` | Loads `settings.json` — machine-specific folder paths & names (no personal paths hard-coded) |
+| `settings.example.json` | Template for `settings.json`; copy it and set `korgmps10_dir` (`settings.json` itself is gitignored) |
+
+### Your bank (the data) — read-only until you edit
+
+The folder is whatever `korgmps10_dir` resolves to in `settings.json` (§1):
+
+```
+<korgmps10_dir>/MPS_10/ALL_DATA2/User02/
+```
+
+- **`.dat` files the GUI edits (5):** `user_sample.dat`, `user_instrument.dat`,
+  `user_kit.dat`, `user_instcategory.dat`, `user_samplecategory.dat`
+- **Other `.dat` files (backed up, not edited):** `startup_param.dat`,
+  `user_global.dat`, `user_recorder.dat`
+- **`SAMPLE/`** — 32 WAV files `0000.WAV` … `0031.WAV`. The cymbal sources are
+  `0000.WAV`–`0007.WAV`.
+- **`LOPER/`**, **`_mps10_backups/`** — looper data and the backup snapshots.
+
+Other bank copies on disk: `MPS_10/ALL_DATA2/User01` (a second export) and
+`MPS_10_edit/ALL_DATA2/User01` (an edited test copy used during the checksum
+investigation).
+
+### Backups — `<bank>/_mps10_backups/`
+
+Each snapshot is a timestamped folder (`<timestamp>_<label>/`) holding copies of
+**every `.dat`** plus a `manifest.json` (SHA-256 content hash, bank path, file
+list). Created automatically on every GUI load (label `load`) and on demand via
+`backup_bank.py` (label `manual`). De-duplicated by content hash.
+
+### Spec & reference — `…/KorgMPS10/`
+
+`MPS10_MIDIimp.txt` (the binary-format legend, "Parameter No." == byte offset),
+`MPS-10_OM_E3.pdf/.txt` (owner's manual), `MPS-10_MIDI_Chart_E1.pdf/.txt`.
+
+---
+
+## 3. The window
+
+```
+┌───────────────────────────────────────────────────────────────────┐
+│ Bank folder: [________________________] [Browse…][Load][Save]      │
+│                              [Save Copy…][Revert]                  │
+├───────────────────────────────────────────────────────────────────┤
+│  Samples │ Instruments │ Kits │ Categories        (tabs)          │
+├───────────────────────────────────────────────────────────────────┤
+│ Filter:[____] ☐ show empty slots                       123 shown  │
+│ ┌──────────────┐  ┌────────────────────────────────────────────┐  │
+│ │   4  JR3 Kit │  │  General                                    │  │
+│ │  17  USER KIT│  │    INST Name [________]  INST Level [__]    │  │
+│ │   ...        │  │  OSC 1 — Velocity Layers                    │  │
+│ │  (record list)│  │    Layer1 Velocity Bottom [__]  ...        │  │
+│ │              │  │  OSC 1 — Sample Blocks A–H                  │  │
+│ │              │  │    Block A Sample Number [__]  ...  (form)  │  │
+│ └──────────────┘  └────────────────────────────────────────────┘  │
+│ ┌──────────────────────────────────────────────────────────────┐  │
+│ │ OSC1 sample blocks:  Block A: #0x2400 JR_SDD3… -> 0000.WAV  │  │
+│ │ (live reference readout)                                       │  │
+│ └──────────────────────────────────────────────────────────────┘  │
+├───────────────────────────────────────────────────────────────────┤
+│ Bank loaded — no unsaved changes. | restore point: 2026…_manual   │
+└───────────────────────────────────────────────────────────────────┘
+```
+
+- **Toolbar** — bank-folder path + `Browse…`, `Load`, `Save`, `Save Copy…`,
+  `Revert`. `Ctrl/Cmd-S` saves.
+- **Tabs** — Samples, Instruments, Kits, and Categories (instrument + sample
+  categories side by side).
+- **Record list (left)** — every valid slot as `index  name`; the filter box
+  matches name *or* index; "show empty slots" reveals invalid (`[empty]`)
+  records.
+- **Import / create** — the Samples tab adds an **Import WAV…** button and the
+  Instruments tab a **New Instrument…** button to the filter row (§4.1).
+- **Edit form (right)** — data-driven, grouped into **collapsible** labelled
+  sections (below) with `- Collapse all` / `+ Expand all` buttons; click a
+  section header (▼/▶) to fold it. Scrollable. Widgets are typed (spinbox /
+  entry / combobox) and write straight into the in-memory bank.
+- **Live reference readout (bottom)** — cross-references for the selected record.
+- **Status bar** — unsaved-changes summary + the active restore point; warns
+  that the checksum is left unchanged.
+
+### Form sections by record type
+
+- **Kit** — General · Continuous Control · Assignable Switch · Assignable Pedal ·
+  Kit EQ · Insert Effects · Master Effects · Pads
+- **Instrument** — General · OSC 1 (Basics & Velocity Response / Velocity Layers /
+  Sample Blocks A–H / Block DISP) · OSC 2 (same four)
+- **Sample** — Sample
+- **Category** — Category
+
+---
+
+## 4. What you can edit
+
+- **Samples** — Name, **Start / End / Loop Point**, Loop On/Off, Beat, Measure,
+  BPM (×100), Category. *The spec marks Start/End/Loop "cannot be changed" via
+  the device's own editor, but this tool writes the bytes directly, so they are
+  editable here.* End Point is also the key that resolves a sample to its WAV
+  (`End + 1 == frames`), so editing it changes which WAV the sample points at.
+- **Instruments** — Name, INST Level, Transpose, BPM Base Block, OSC2 On/Off,
+  Category, and every OSC 1 / OSC 2 field: Trigger Type, Mono/Poly, Level,
+  Master Tune, Velocity Response, Velocity1-3, Level1-3, Curve A/B, the 8
+  velocity layers (Velocity Bottom + Round Robin), the 8 sample blocks A–H
+  (Sample Number, Level, Transpose, Tune, Envelope, Attack, Decay, Decay Curve)
+  and Block DISP A–H.
+- **Kits** — Name, KIT Level, BPM Base PAD, all Continuous-Control (CC) filter /
+  effect / transition fields, Assignable Switch 1-2, Assignable Pedal, Kit EQ
+  (IFX1 / IFX2 / Main), Insert Effects 1-2, Master Effects (Master / MFX Reverb /
+  MFX Filter), and the 15 pads (Instrument Number, Level, Pan, Pitch Offset,
+  Effect Assign, Mode, Decay, OSC routing, Fixed Velocity).
+- **Categories** — Name (and the valid/invalid Flag).
+
+Enums are stored as single bytes; BPM uses a ×100 scale spinbox.
+
+### 4.1 Creating samples & instruments
+
+- **Import WAV…** (Samples tab) — pick a WAV; it is copied into `SAMPLE/00NN.WAV`
+  (NN aligned with the first free sample slot) and a sample record is created for
+  it (`Start=0`, `End=frames-1`, `Loop=0/Off`, sensible Beat/Measure/BPM/Category
+  defaults). The new sample appears in the list and is selected. **The WAV audio
+  is never modified.** If the WAV is not 48 kHz / 2 ch / 3-byte you'll get a
+  warning (the device may play it back differently).
+- **New Instrument…** (Instruments tab) — prompts for a name and creates a minimal
+  valid instrument record (name, INST Level, Category, valid Flag) in the first
+  free slot, ready to edit.
+- Both run after the load-time restore point, and neither overwrites an existing
+  WAV or record.
+
+---
+
+## 5. Live cross-references
+
+The readout below the form resolves the bank's object graph for the selected
+record:
+
+- **Sample** → its WAV file (by End-Point frame count), sample number, End Point.
+- **Instrument** → number, and each OSC 1 / OSC 2 sample block → the referenced
+  sample's name → its WAV.
+- **Kit** → number, and all 15 pads → the referenced instrument's name, flagged
+  as *user INST*, *preset*, or *expansion*.
+- **Category** → index.
+
+This is the reverse-engineering payoff: you can see exactly which WAV /
+instrument each block and pad points at, without leaving the editor.
+
+---
+
+## 6. How editing works (safety model)
+
+The bank is held **in memory as a `bytearray`**. Editing a field writes only the
+exact bytes that field owns; reserved regions and the header checksum are
+**preserved verbatim**. A wrong guess about one field can never corrupt the rest
+of the bank.
+
+- **On load** a full `.dat` snapshot is taken (`_mps10_backups/<ts>_load/`).
+- **Save** writes in place after a per-file `.bak`.
+- **Save Copy…** writes the edited `.dat` files to a folder you choose — use
+  this to test an import on the device *before* overwriting the bank.
+- **Revert** reloads from disk, discarding unsaved changes.
+- The unsolved `0x10` checksum is left untouched on save (the status bar warns).
+  `mps10_format.recompute_checksum(buf)` returns `None`; **when the algorithm is
+  found, drop it into that one function** and saves become device-valid
+  automatically.
+
+---
+
+## 7. What we know so far
+
+### File format (confirmed)
+
+- **Header — 512 bytes**, then fixed-size records:
+  - `0x00` magic · `0x04` payload size (`count × record size`) · `0x08` object
+    version · `0x0C` record count · `0x10` **16-bit checksum (unsolved)**.
+- **Magics / records:**
+
+  | Kind | File | Magic | Version | Record | Count |
+  |---|---|---|---|---|---|
+  | Sample | `user_sample.dat` | `iSMP` | 0 | 64 B | 10000 |
+  | Instrument | `user_instrument.dat` | `iIST` | 2 | 544 B | 2000 |
+  | Kit | `user_kit.dat` | `iUKT` | 2 | 880 B | 100 |
+  | Inst category | `user_instcategory.dat` | `iICT` | 0 | 26 B | 128 |
+  | Sample category | `user_samplecategory.dat` | `iSCT` | 0 | 26 B | 128 |
+
+- **Namespaces** (MIDI-impl note *8): samples `0x2400–0x4B0F`, instruments
+  `0x0BB8–0x1387` (user) / `0x1388–0x1B57` (expansion), kits `0x064–0x0C7`.
+- **Field layout** comes from `MPS10_MIDIimp.txt`, where "Parameter No." equals
+  the byte offset within a record. Every documented field is mapped in
+  `mps10_format.py`; the field tables are verified in-range and non-overlapping
+  by the test suite.
+- **Record validity** is a single Flag/Type byte (`0x00` valid, `0xFF`
+  invalid) at offset 43 (sample), 29 (instrument), 26 (kit), 24 (category).
+
+### Sample → WAV resolution (confirmed)
+
+Each sample's **End Point** (offset 28, a frame count) identifies its WAV. All
+32 WAVs in `SAMPLE/` have unique frame counts, so the mapping is unambiguous —
+the editor resolves sample → WAV, instrument block → sample → WAV, and
+kit pad → instrument automatically (the live readout in §5).
+
+### The checksum — UNRESOLVED
+
+The 16-bit checksum at `0x10` is **not yet solved**. What we've established:
+
+- It is a **diffusion** algorithm (a custom CRC or hash), not a linear sum: the
+  exact 5-byte `User01 → User01_edit` kit delta changed the checksum
+  `0x0BDB → 0x02AB` while the byte-sum moved only `+57`.
+- **Ruled out** by `checksum_battery.py` / `checksum_solve.py`: Fletcher-16,
+  Adler-16, mod-65535 word sums, and every affine weight `w = a·x + b` over the
+  payload.
+- Until it's solved the editor **preserves the stored checksum verbatim**, so an
+  edited file may be **rejected on import**. Two workarounds: test with
+  **Save Copy…** + on-device import, or use the **SysEx editor protocol**
+  (func `72`/`73`/`77`), which lets the device compute the checksum itself.
+
+---
+
+## 8. Limitations & open questions
+
+- **Checksum unknown** — the one thing standing between an edited bank and a
+  guaranteed-valid on-device import (see §7). `recompute_checksum()` is the
+  single drop-in point for a solution.
+- **Start / End / Loop Point edits may be ignored by the device** — the spec marks
+  them "cannot be changed" via the device's own editor. This tool writes the bytes
+  directly, but the device may still derive or override them; End Point also keys
+  the sample→WAV resolution, so changing it repoints the sample.
+- **Some enum labels are best-effort** — e.g. the Beat options (five groups of
+  24) are a reasonable reading of the spec, not independently verified against
+  the device.
+- **Backups cover the `.dat` files only** — the `SAMPLE/*.WAV` audio is not
+  copied (it's large and separate); the `.dat` files are the device state.
+
+---
+
+## 9. Typical workflow
+
+1. **Launch** `python3 mps10_gui.py` — a restore point is snapshotted
+   automatically before anything else.
+2. **Pick a tab** (Samples / Instruments / Kits / Categories), filter or scroll
+   the record list, and **select a record** — or **create** new content with
+   **Import WAV…** / **New Instrument…** (§4.1).
+3. **Edit fields** in the form — changes go straight into the in-memory bank and
+   the status bar shows what's dirty.
+4. **Check the live readout** to confirm which WAV / instrument each block and
+   pad references.
+5. **Save Copy…** to a folder, copy it to the SD card / device, and **test the
+   import** (the safe path while the checksum is unsolved).
+6. If the device accepts it, **Save** (in place) or copy the edited `.dat` files
+   back into the bank.
+7. To undo everything, **Revert** (unsaved) or restore from
+   `_mps10_backups/<snapshot>/`.
+
+---
+
+## 10. Further reading
+
+- **`korgmps10.md`** — the full technical reference: byte-level format, the
+  checksum investigation history, the MIDI-implementation legend, and §14
+  (backups & tests).
+- **`tests/`** — 51 `unittest` tests covering the format model, the Bank
+  edit/backup/save behaviour, checksum preservation, record creation, the GUI
+  smoke test, and the import / instrument-creation workflows.
+- **`MPS10_MIDIimp.txt`** (`…/KorgMPS10/`) — the authoritative binary-format
+  spec the field tables were derived from.
+- **`backup_bank.py`** — `--list` to see snapshots, plain run to make one.

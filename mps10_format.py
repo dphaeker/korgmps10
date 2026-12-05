@@ -1,0 +1,398 @@
+"""
+mps10_format.py — Korg MINIMA PD-10 (MPS-10) .dat format model.
+
+Pure-data layer (no GUI): record layouts derived from MPS10_MIDIimp.txt
+("Parameter No." == byte offset), the number namespaces, and typed
+get/set accessors over a mutable bytearray.
+
+Design principle: the GUI edits a record in place as a bytearray and only
+the bytes the user actually changes are ever written. Reserved regions and
+the header checksum field are preserved verbatim, so a partial/uncertain
+field interpretation can never corrupt the rest of the bank.
+"""
+import struct
+
+# --- Number namespaces (MIDI Implementation note *8) ---
+SAMPLE_USER_BASE = 0x2400      # 0x2400-0x4B0F
+SAMPLE_USER_END  = 0x4B0F
+SAMPLE_PRESET_END= 0x23FF
+INST_USER_BASE   = 0x0BB8      # 0x0BB8-0x1387
+INST_USER_END    = 0x1387
+INST_PRESET_END  = 0x0BB7
+INST_EXP_BASE    = 0x1388      # 0x1388-0x1B57
+INST_EXP_END     = 0x1B57
+KIT_USER_BASE    = 0x064       # 0x064-0x0C7
+KIT_USER_END     = 0x0C7
+KIT_PRESET_END   = 0x063
+
+HEADER_SIZE   = 0x200
+SAMPLE_REC    = 0x40           # 64
+INST_REC      = 0x220          # 544
+KIT_REC       = 0x370          # 880
+CATEGORY_REC  = 26
+
+SAMPLE_COUNT  = 10000
+INST_COUNT    = 2000
+KIT_COUNT     = 100
+CATEGORY_COUNT= 128
+
+# --- Shared enum option lists ---
+ONOFF   = [(0, "Off"), (1, "On")]
+VALID   = [(0x00, "valid"), (0xFF, "invalid")]
+CURVE7  = [(0, "Linear"), (1, "Exp1"), (2, "Exp2"), (3, "Exp3"),
+           (4, "Log1"), (5, "Log2"), (6, "Log3")]
+PADNUM  = ([(i, "PAD %d" % (i + 1)) for i in range(10)] +
+           [(0x0A + i, "TRG %s" % c) for i, c in enumerate("ABCD")] +
+           [(0x0E, "Pedal")])
+PADNUM_FF = [(0xFF, "No Assign")] + PADNUM
+BPM_BASE_BLOCK = ([(i, "OSC1 Block %s" % c) for i, c in enumerate("ABCDEFGH")] +
+                  [(0x08 + i, "OSC2 Block %s" % c) for i, c in enumerate("ABCDEFGH")])
+NOTE_DELAY = [(0, "Off"), (1, "8"), (2, "16"), (3, "32"), (4, "64"),
+              (5, "Hi"), (6, "8t"), (7, "16t"), (8, "32t"), (9, "64t")]
+SWITCH_FUNC = [(0, "Global"), (1, "KIT+"), (2, "KIT-"), (3, "IFX1 On/Off"),
+               (4, "IFX2 On/Off"), (5, "LooperPlay Start/Stop"),
+               (6, "LooperRec Start/Stop"), (7, "Tap Tempo"), (8, "SOUND OFF"),
+               (9, "PAD Exchange")]
+PEDAL_FUNC  = [(0, "Global"), (1, "Looper Volume"), (2, "Filter Cutoff"),
+               (3, "Reverb Mix"), (4, "PAD Decay"), (5, "PAD Pitch")]
+EQ_DEST     = [(0, "Off"), (1, "IFX1"), (2, "IFX2")]
+OSC_ROUTE   = [(0, "Global"), (1, "Main"), (2, "Sub")]
+PAD_MODE    = [(0, "Normal"), (1, "Exclusive1"), (2, "Exclusive2"), (3, "Series"),
+               (4, "Random"), (5, "Latest"), (6, "Link Main"), (7, "Link Follow")]
+TRIGGER_TYPE= [(0, "Shot"), (1, "Alternate")]
+MONO_POLY   = [(0, "Poly"), (1, "Mono"), (2, "Repeat")]
+POLARITY    = [(0, "-"), (1, "+")]
+
+def category_opts():
+    """Category byte: 0x00-0x7F = P000-P127, 0x80-0xFF = U000-U127."""
+    return ([(i, "P%03d" % i) for i in range(0x80)] +
+            [(0x80 + i, "U%03d" % i) for i in range(0x80)])
+
+def beat_opts():
+    """Beat 0x00-0x77: five groups of 24 (best-effort labels)."""
+    groups = [("1/2", 24), ("1/4", 24), ("1/8", 24), ("1/8t", 24), ("1/16", 24)]
+    out = []
+    v = 0
+    for denom, n in groups:
+        for k in range(1, n + 1):
+            out.append((v, "%d/%s" % (k, denom)))
+            v += 1
+    return out
+
+# --- Field descriptor helpers ---
+# A field is a dict: label, off, kind, [opts|rng|scale|note|size], ro
+def _f(label, off, kind, **kw):
+    d = {"label": label, "off": off, "kind": kind}
+    d.update(kw)
+    return d
+
+def name_field(label, off=0, size=24):
+    return _f(label, off, "name", size=size)
+
+def u8f(label, off, lo=0, hi=255, **kw):
+    return _f(label, off, "u8", rng=(lo, hi), **kw)
+
+def s8f(label, off, lo=-128, hi=127, **kw):
+    return _f(label, off, "s8", rng=(lo, hi), **kw)
+
+def u16f(label, off, lo=0, hi=65535, **kw):
+    return _f(label, off, "u16", rng=(lo, hi), **kw)
+
+def s16f(label, off, lo=-32768, hi=32767, **kw):
+    return _f(label, off, "s16", rng=(lo, hi), **kw)
+
+def enumf(label, off, opts, **kw):
+    return _f(label, off, "enum", opts=opts, **kw)
+
+def rof(label, off, kind="u32", **kw):
+    return _f(label, off, kind, ro=True, **kw)
+
+def u32f(label, off, lo=0, hi=0xFFFFFFFF, **kw):
+    return _f(label, off, "u32", rng=(lo, hi), **kw)
+
+# --- SAMPLE record (64 B) — TABLE 3 ---
+SAMPLE_FIELDS = [
+    name_field("Sample Name", 0, 24),
+    u32f("Start Point", 24, note="spec: device can't change this"),
+    u32f("End Point", 28, note="spec: device can't change; = WAV frames-1"),
+    u32f("Loop Point", 32, note="spec: device can't change this"),
+    enumf("Loop On/Off", 36, ONOFF),
+    enumf("Beat", 37, beat_opts()),
+    u16f("Measure (0xFFFF=Off)", 38, 0, 0xFFFF),
+    u16f("BPM (x100)", 40, 3000, 30000, scale=100.0),
+    enumf("Category", 42, category_opts()),
+    enumf("Flag", 43, VALID),
+]
+
+# --- INSTRUMENT record (544 B) — TABLE 2 ---
+def _osc_fields(base):
+    """OSC1 (base=32) / OSC2 (base=288) sub-fields, offsets absolute."""
+    fs = [
+        enumf("Trigger Type", base + 0, TRIGGER_TYPE),
+        enumf("Mono/Poly", base + 1, MONO_POLY),
+        u8f("INST Level", base + 2, 0, 100),
+        enumf("Master Tune Enable", base + 3, ONOFF),
+        enumf("Velocity Response On/Off", base + 4, ONOFF),
+        u8f("Velocity1", base + 5, 1, 127),
+        u8f("Velocity2", base + 6, 1, 127),
+        u8f("Velocity3", base + 7, 1, 127),
+        u8f("Level1", base + 8, 0, 100),
+        u8f("Level2", base + 9, 0, 100),
+        u8f("Level3", base + 10, 0, 100),
+        enumf("Curve A", base + 11, CURVE7),
+        enumf("Curve B", base + 12, CURVE7),
+    ]
+    for i in range(8):   # 8 velocity layers
+        lb = base + 20 + 8 * i
+        fs.append(enumf("Layer%d Velocity Bottom" % (i + 1), lb,
+                        [(0, "Off")] + [(v, str(v)) for v in range(1, 128)]))
+        fs.append(u8f("Layer%d Num Of Round Robin" % (i + 1), lb + 1, 0, 7))
+    for i in range(8):   # 8 sample blocks A-H
+        bb = base + 84 + 16 * i
+        blk = "ABCDEFGH"[i]
+        fs.append(u16f("Block %s Sample Number" % blk, bb, 0, 0x4B0F))
+        fs.append(u8f("Block %s Level" % blk, bb + 4, 0, 100))
+        fs.append(s8f("Block %s Transpose" % blk, bb + 5, -24, 12))
+        fs.append(u8f("Block %s Tune" % blk, bb + 6, 0, 100))
+        fs.append(enumf("Block %s Envelope On/Off" % blk, bb + 7, ONOFF))
+        fs.append(u8f("Block %s Attack Time" % blk, bb + 8, 0, 100))
+        fs.append(u8f("Block %s Decay Time" % blk, bb + 9, 0, 100))
+        fs.append(enumf("Block %s Decay Curve" % blk, bb + 10, CURVE7))
+    for i in range(8):   # Block DISP (each 0-7)
+        fs.append(enumf("Block DISP %s" % "ABCDEFGH"[i], base + 212 + i,
+                        [(v, "Block %s" % c) for v, c in enumerate("ABCDEFGH")]))
+    return fs
+
+INSTRUMENT_FIELDS = [
+    name_field("INST Name", 0, 24),
+    u8f("INST Level", 24, 0, 100),
+    s8f("Transpose", 25, -24, 12),
+    enumf("BPM Base Block", 26, BPM_BASE_BLOCK),
+    enumf("OSC2 On/Off", 27, ONOFF),
+    enumf("Category", 28, category_opts()),
+    enumf("Flag", 29, VALID),
+] + _osc_fields(32) + _osc_fields(288)
+
+# --- KIT record (880 B) — TABLE 1 ---
+def _eq_fields(base, tag):
+    return [
+        enumf("%s EQ On/Off" % tag, base + 0, ONOFF),
+        u8f("%s Input Trim" % tag, base + 1, 0, 100),
+        u8f("%s Output Level" % tag, base + 2, 0, 200),
+        u8f("%s Low Frequency" % tag, base + 3, 0, 96),
+        s8f("%s Low Gain" % tag, base + 4, -36, 36),
+        u8f("%s Mid Frequency" % tag, base + 5, 0, 96),
+        s8f("%s Mid Gain" % tag, base + 6, -36, 36),
+        u8f("%s Mid Q" % tag, base + 7, 0, 95),
+        u8f("%s High Frequency" % tag, base + 8, 0, 96),
+        s8f("%s High Gain" % tag, base + 9, -36, 36),
+    ]
+
+def _fx_struct_fields(base, tag):
+    return [u16f("%s Element %d" % (tag, i + 1), base + 2 * i, 0, 65535)
+            for i in range(32)]
+
+def _pad_fields(base, i):
+    label = ("PAD %d" % (i + 1)) if i < 10 else \
+            (("TRG %s" % "ABCD"[i - 10]) if i < 14 else "PEDAL")
+    p = base + 16 * i
+    return [
+        u16f("%s Instrument Number" % label, p, 0, 1387),
+        u8f("%s Level" % label, p + 4, 0, 100),
+        s8f("%s Pan" % label, p + 5, -16, 16),
+        s16f("%s Pitch Offset (cents)" % label, p + 6, -2400, 1200),
+        enumf("%s Effect Assign" % label, p + 8, EQ_DEST),
+        enumf("%s Mode" % label, p + 9, PAD_MODE),
+        s8f("%s Decay Time Offset" % label, p + 10, -100, 0),
+        enumf("%s OSC1 Out Routing" % label, p + 11, OSC_ROUTE),
+        enumf("%s OSC2 Out Routing" % label, p + 12, OSC_ROUTE),
+        enumf("%s Trigger Reserve" % label, p + 13, ONOFF),
+        u8f("%s Fixed Velocity (0=Off)" % label, p + 14, 0, 127),
+    ]
+
+KIT_FIELDS = [
+    name_field("KIT Name", 0, 24),
+    u8f("KIT Level", 24, 0, 100),
+    enumf("BPM Base PAD Number", 25, PADNUM_FF),
+    enumf("Type", 26, VALID),
+    enumf("PAD Transpose", 42, ONOFF),
+    enumf("CC Filter On/Off", 46, ONOFF),
+    s8f("CC Cutoff Offset", 47, -100, 100),
+    s8f("CC Resonance Offset", 48, -100, 100),
+    u8f("CC Filter Assign", 49, 0, 8),
+    enumf("CC Effect On/Off", 50, ONOFF),
+    s8f("CC Param1 Offset", 51, -100, 100),
+    s8f("CC Param2 Offset", 52, -100, 100),
+    u8f("CC Effect Assign", 53, 0, 8),
+    u8f("CC Transition", 54, 0, 100),
+    u8f("CC Filter Transition", 55, 0, 100),
+    u8f("CC Effect Transition", 56, 0, 100),
+]
+for _i in range(15):                       # 15 CC pads (On/Off, 4-byte stride)
+    KIT_FIELDS.append(enumf("CC Pad%d On/Off" % (_i + 1), 60 + 4 * _i, ONOFF))
+for _i in range(4):                        # CC transposes 1-4 (0xE7=Off)
+    KIT_FIELDS.append(s8f("CC Transpose%d" % (_i + 1), 120 + _i, -24, 12,
+                          note="0xE7=Off"))
+KIT_FIELDS += [
+    enumf("Note Delay On/Off", 124, ONOFF),
+    enumf("Note Delay CC Pad1", 125, NOTE_DELAY),
+    enumf("Note Delay CC Pad2", 126, NOTE_DELAY),
+    enumf("Note Delay CC Pad3", 127, NOTE_DELAY),
+    enumf("Note Delay CC Pad4", 128, NOTE_DELAY),
+    u8f("Note Delay Length", 129, 1, 4),
+    u8f("Rhythm Pattern 1", 130, 1, 9),
+    u8f("Rhythm Pattern 2", 131, 1, 9),
+    u8f("Rhythm Pattern 3", 132, 1, 9),
+    u8f("Rhythm Pattern 4", 133, 1, 9),
+    u8f("Rhythm Pattern 5 CC Pad4", 134, 1, 9),
+]
+for _s in range(2):                        # assignable switch 1 & 2
+    b = 180 + 8 * _s
+    KIT_FIELDS += [
+        enumf("Switch%d Function" % (_s + 1), b, SWITCH_FUNC),
+        enumf("Switch%d Polarity" % (_s + 1), b + 1, POLARITY),
+        enumf("Switch%d Exchange PAD1" % (_s + 1), b + 2, PADNUM),
+        enumf("Switch%d Exchange PAD2" % (_s + 1), b + 3, PADNUM),
+    ]
+KIT_FIELDS += [                            # assignable pedal
+    enumf("Pedal Function", 196, PEDAL_FUNC),
+    s8f("Pedal Min", 197, -100, 100),
+    s8f("Pedal Max", 198, -100, 100),
+    enumf("Pedal Curve", 199, CURVE7),
+    enumf("Pedal PAD Number", 200, PADNUM),
+    enumf("Pedal PAD Exchange On/Off", 201, ONOFF),
+    enumf("Pedal Polarity", 202, POLARITY),
+    u8f("Pedal Position", 203, 1, 99),
+    enumf("Pedal Exchange PAD1", 204, PADNUM),
+    enumf("Pedal Exchange PAD2", 205, PADNUM),
+]
+KIT_FIELDS += _eq_fields(212, "EQ->IFX1")   # kit EQ routing sections
+KIT_FIELDS += _eq_fields(228, "EQ->IFX2")
+KIT_FIELDS += _eq_fields(244, "EQ->Main")
+for _e, eb in ((1, 260), (2, 336)):         # insert effects 1 & 2
+    KIT_FIELDS += [
+        enumf("IFX%d On/Off" % _e, eb, ONOFF),
+        u8f("IFX%d Input Trim" % _e, eb + 1, 0, 100),
+        u8f("IFX%d Output Level" % _e, eb + 2, 0, 100),
+        u8f("IFX%d Preset Effect Type" % _e, eb + 3, 0, 80),
+    ]
+    KIT_FIELDS += _fx_struct_fields(eb + 12, "IFX%d Param" % _e)
+for _tag, eb, sb in (("Master", 412, 424), ("MFX Reverb", 488, 500),
+                     ("MFX Filter", 564, 576)):
+    KIT_FIELDS += [
+        enumf("%s Effect On/Off" % _tag, eb, ONOFF),
+        u8f("%s Input Trim" % _tag, eb + 1, 0, 100),
+        u8f("%s Output Level" % _tag, eb + 2, 0, 100),
+        u8f("%s Preset Effect Type" % _tag, eb + 3, 0, 80),
+    ]
+    KIT_FIELDS += _fx_struct_fields(sb, "%s Param" % _tag)
+for _i in range(15):                        # 15 pads x 16 B
+    KIT_FIELDS += _pad_fields(640, _i)
+
+# --- CATEGORY record (26 B) — TABLE 4 ---
+CATEGORY_FIELDS = [
+    name_field("Category Name", 0, 24),
+    enumf("Flag", 24, VALID),
+]
+
+RECORD_FIELDS = {"sample": SAMPLE_FIELDS, "instrument": INSTRUMENT_FIELDS,
+                 "kit": KIT_FIELDS, "category": CATEGORY_FIELDS}
+RECORD_SIZE   = {"sample": SAMPLE_REC, "instrument": INST_REC,
+                 "kit": KIT_REC, "category": CATEGORY_REC}
+RECORD_COUNT  = {"sample": SAMPLE_COUNT, "instrument": INST_COUNT,
+                 "kit": KIT_COUNT, "category": CATEGORY_COUNT}
+RECORD_FILE   = {"sample": "user_sample.dat", "instrument": "user_instrument.dat",
+                 "kit": "user_kit.dat", "category": None}
+RECORD_NUM_BASE = {"sample": SAMPLE_USER_BASE, "instrument": INST_USER_BASE,
+                   "kit": KIT_USER_BASE, "category": 0}
+
+# --- Typed accessors over a bytearray ---
+def get_field(buf, off, kind, size=24):
+    if kind == "name":
+        return buf[off:off + size].split(b"\x00")[0].decode("latin1")
+    if kind == "u8":  return buf[off]
+    if kind == "s8":  return struct.unpack_from("<b", buf, off)[0]
+    if kind == "u16": return struct.unpack_from("<H", buf, off)[0]
+    if kind == "s16": return struct.unpack_from("<h", buf, off)[0]
+    if kind == "u32": return struct.unpack_from("<I", buf, off)[0]
+    raise ValueError("unknown kind %r" % kind)
+
+def set_field(buf, off, kind, value, size=24):
+    if kind == "name":
+        data = value.encode("latin1")[:size]
+        buf[off:off + size] = data + b"\x00" * (size - len(data))
+        return
+    if kind == "u8":  buf[off] = value & 0xFF; return
+    if kind == "s8":  struct.pack_into("<b", buf, off, value); return
+    if kind == "u16": struct.pack_into("<H", buf, off, value & 0xFFFF); return
+    if kind == "s16": struct.pack_into("<h", buf, off, value); return
+    if kind == "u32": struct.pack_into("<I", buf, off, value & 0xFFFFFFFF); return
+    raise ValueError("unknown kind %r" % kind)
+
+def record_offset(kind, index):
+    return HEADER_SIZE + index * RECORD_SIZE[kind]
+
+def read_name(buf, kind, index):
+    return get_field(buf, record_offset(kind, index), "name", 24)
+
+def is_valid(buf, kind, index):
+    """Flag/Type byte: 0x00 = valid."""
+    flag_off = {"sample": 43, "instrument": 29, "kit": 26, "category": 24}[kind]
+    return get_field(buf, record_offset(kind, index) + flag_off, "u8") == 0x00
+
+# --- Checksum (UNRESOLVED) — pluggable hook ---
+def checksum_offset():
+    return 0x10
+
+def recompute_checksum(buf):
+    """Return a checksum for buf, or None if the algorithm is unknown.
+    The GUI treats None as 'leave the stored bytes untouched'."""
+    return None
+
+
+# --- New-record creation helpers ---
+def find_free_slot(buf, kind):
+    """Index of the first invalid (free) record slot, or None if full."""
+    for i in range(RECORD_COUNT[kind]):
+        if not is_valid(buf, kind, i):
+            return i
+    return None
+
+
+def _clear_record(buf, kind, idx):
+    o = record_offset(kind, idx)
+    for i in range(o, o + RECORD_SIZE[kind]):
+        buf[i] = 0
+
+
+def create_sample_record(buf, idx, name, frames,
+                         beat=27, measure=0xFFFF, bpm=0, category=0x80):
+    """Write a fresh sample record. End Point = frames-1 so the record
+    resolves to a WAV whose frame count == frames. Returns idx."""
+    _clear_record(buf, 'sample', idx)
+    o = record_offset('sample', idx)
+    set_field(buf, o, 'name', name, 24)
+    set_field(buf, o + 24, 'u32', 0)                     # Start Point
+    set_field(buf, o + 28, 'u32', max(0, frames - 1))    # End Point
+    set_field(buf, o + 32, 'u32', 0)                     # Loop Point
+    buf[o + 36] = 0                                      # Loop Off
+    buf[o + 37] = beat
+    set_field(buf, o + 38, 'u16', measure)
+    set_field(buf, o + 40, 'u16', bpm)
+    buf[o + 42] = category
+    buf[o + 43] = 0                                      # Flag: valid
+    return idx
+
+
+def create_instrument_record(buf, idx, name, category=0x80, level=100):
+    """Write a fresh, minimal instrument record: name, INST Level (global and
+    OSC1), Category, valid flag. Everything else starts at 0 for the user to
+    edit. Returns idx."""
+    _clear_record(buf, 'instrument', idx)
+    o = record_offset('instrument', idx)
+    set_field(buf, o, 'name', name, 24)
+    buf[o + 24] = level          # INST Level
+    buf[o + 28] = category       # Category
+    buf[o + 29] = 0              # Flag: valid
+    buf[o + 34] = level          # OSC1 INST Level
+    return idx

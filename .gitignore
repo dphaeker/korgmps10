@@ -1,0 +1,16 @@
+# Personal, machine-specific settings (folder paths) — never commit.
+settings.json
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# Local backup / save artifacts
+_mps10_backups/
+*.bak
+
+# Throwaway probe scripts
+_probe_*.py
+
+# macOS
+.DS_Store
