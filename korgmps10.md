@@ -333,6 +333,15 @@ So for a record inside the user file: **number = base + record index**.
 Each sample block (16 B): `[u16 Sample Number][reserved][Level][Transpose][Tune][Env][Attack][Decay][Curve][reserved]`.
 `SNARE` verified: 8 layers `[113,97,81,65,49,33,17,1]`, blocks → sample numbers `0x2408`–`0x240F`.
 
+**Block layout — how layers consume blocks.** Velocity layers and sample blocks
+fill **sequentially**: a layer whose *Num Of Round Robin* is `N` occupies `N+1`
+consecutive blocks (the layer itself plus `N` round-robin alternates), and the
+next layer begins where the previous ended. `SNARE` / `HH` / `BASS` each run
+8 layers × 1 set (one block per layer); **`2TOM` runs a single velocity layer
+with two populated blocks** — an arrangement the editor's grid renders honestly
+but whose on-device behaviour is **not yet verified**. Modelled by
+`mps10_format.osc_block_layout()` / `osc_velocity_layers()`.
+
 ### 12.4 Kit record (880 B) — TABLE 1
 
 | Offset | Field |
@@ -397,6 +406,11 @@ Field counts: sample 10, instrument 209, kit 439, category 2. The test suite (`t
 - `mps10_format` exposes the helpers behind these: `find_free_slot(buf, kind)`, `create_sample_record(...)`, `create_instrument_record(...)`.
 - The edit form groups fields into **collapsible** sections with `- Collapse all` / `+ Expand all` buttons (click a header ▼/▶ to fold), so the 209-field instrument form is no longer one long list.
 
+### Block Layout grid (Instruments tab)
+- A graphical **Block Layout** editor mirroring the device's *INST / Block Layout Edit* screen: **velocity** down the rows (one per layer, labelled with its block letter + Velocity Bottom), **Round Robin** across the columns. Each cell shows the assigned sample's **name** (WAV filename as fallback) rather than a raw sample number; unreachable positions are greyed and inert. **Click a cell** to edit that block (Velocity Bottom, Num Of Round Robin, WAV, Level/Transpose/Tune); radios switch **OSC1 / OSC2**.
+- Eight full-width name columns exceed a comfortable window, so the grid lives in a **horizontal-scroll viewport** (scrollbar or mouse wheel) and the window stays a compact **1200 × 780**; the form's *Sample Number* fields are name-picking comboboxes too.
+- Backed by `mps10_format.osc_block_layout()` (sequential fill: a layer with `N` round-robins consumes `N+1` consecutive blocks). **2TOM** uses one layer with two populated blocks — rendered honestly, on-device behaviour **not yet verified**.
+
 ### Live cross-references (the reverse-engineering payoff)
 The bottom readout resolves links on selection: a **sample** shows its WAV file (matched by End-Point frame count); an **instrument** lists each OSC1/OSC2 sample block → sample number → name → WAV; a **kit** lists all 15 pads → instrument number → user/preset → instrument name.
 
@@ -409,7 +423,7 @@ The bottom readout resolves links on selection: a **sample** shows its WAV file 
 - `mps10_format.recompute_checksum(buf)` returns `None` (algorithm unknown), so saves keep the original checksum and the status bar warns about it. **When the algorithm is found, drop it into that one function** and saves become device-valid automatically.
 
 ### Verification done
-A standard-library `unittest` suite lives in `tests/` (run `python3 tests/run_all.py`): `test_format.py` (namespaces, field tables in range + non-overlapping, accessor round-trips, enum lists), `test_bank.py` (load, load-time backup + de-dup, dirty tracking, `save_copy`/`save_kind` byte-diff + checksum preservation, real-bank read-only integration), `test_checksum.py` (the `None` hook, offset `0x10`, pluggability, verbatim preservation), `test_gui.py` (Tk smoke: tabs, buffers, restore-point status), `test_create.py` (record-creation helpers + editable region fields), `test_gui_workflows.py` (Import WAV / New Instrument flows, collapsible sections). **51 tests, all pass.** The suite is hermetic — synthetic banks in a temp dir; the real bank is only ever read and is never written by a test.
+A standard-library `unittest` suite lives in `tests/` (run `python3 tests/run_all.py`): `test_format.py` (namespaces, field tables in range + non-overlapping, accessor round-trips, enum lists), `test_bank.py` (load, load-time backup + de-dup, dirty tracking, `save_copy`/`save_kind` byte-diff + checksum preservation, real-bank read-only integration), `test_checksum.py` (the `None` hook, offset `0x10`, pluggability, verbatim preservation), `test_gui.py` (Tk smoke: tabs, buffers, restore-point status), `test_create.py` (record-creation helpers + editable region fields), `test_gui_workflows.py` (Import WAV / New Instrument flows, collapsible sections), `test_block_layout.py` (velocity × round-robin block-layout model, sample/WAV name resolution, grid + block-edit dialog). **58 tests, all pass.** The suite is hermetic — synthetic banks in a temp dir; the real bank is only ever read and is never written by a test.
 
 ### Still open
 The `0x10` checksum. Later attempts (`checksum_battery.py`, `checksum_solve.py`) additionally ruled out Fletcher-16, Adler-16, mod-65535 word sums, and every affine weight `w = a·x + b` over the payload. The exact 5-byte `User01`→`User01_edit` kit delta (checksum `0x0BDB→0x02AB`, byte-sum only `+57`) confirms a **diffusion** algorithm (custom CRC/hash), not a linear sum. Until it's solved, prefer **Save Copy…** + on-device import, or the SysEx route (§12.6).

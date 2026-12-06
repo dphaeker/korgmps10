@@ -137,6 +137,53 @@ class Bank:
             except Exception:
                 self.wav_files.append(os.path.basename(p))
 
+    def wav_for_sample(self, si):
+        """WAV filename for a user sample index (End-Point frame match), ''."""
+        if self.buf.get('sample') is None:
+            return ''
+        end = F.get_field(self.buf['sample'],
+                          F.record_offset('sample', si) + 28, 'u32')
+        c = self.wav_by_frames.get(end + 1)
+        if c:
+            return c[0]
+        return self.wav_files[si] if si < len(self.wav_files) else ''
+
+    def sample_label(self, sn):
+        """Display label for a sample number: the sample's own name for a
+        valid user sample (falling back to its WAV file, then a slot hint),
+        else a note that it is a preset/expansion or empty. '' for number 0."""
+        if not sn:
+            return ''
+        if F.SAMPLE_USER_BASE <= sn <= F.SAMPLE_USER_END:
+            si = sn - F.SAMPLE_USER_BASE
+            if self.buf.get('sample') is not None and \
+                    F.is_valid(self.buf['sample'], 'sample', si):
+                return (F.read_name(self.buf['sample'], 'sample', si) or
+                        self.wav_for_sample(si) or
+                        'sample #%d' % si)
+            return '(empty #%d)' % si
+        return 'preset #0x%04X' % sn
+
+    def sample_number_for_wav(self, path):
+        """Sample number of the user sample whose End Point matches this WAV's
+        frame count, or None when no sample record resolves to that file."""
+        if self.buf.get('sample') is None:
+            return None
+        try:
+            w = wave.open(path)
+            fr = w.getnframes()
+            w.close()
+        except Exception:
+            return None
+        buf = self.buf['sample']
+        for si in range(F.SAMPLE_COUNT):
+            if not F.is_valid(buf, 'sample', si):
+                continue
+            end = F.get_field(buf, F.record_offset('sample', si) + 28, 'u32')
+            if end + 1 == fr:
+                return F.SAMPLE_USER_BASE + si
+        return None
+
     def is_loaded(self, kind):
         return self.buf.get(kind) is not None
 
@@ -342,6 +389,16 @@ class FormBuilder:
             w.bind('<<ComboboxSelected>>',
                    lambda e, f=field: self._on_enum(f))
             self.rows.append((field, var, 'enum', (v2l, l2v)))
+        elif self.fk == 'instrument' and \
+                field['label'].endswith('Sample Number'):
+            var = tk.StringVar()
+            vals, _ = self._sample_choices()
+            w = ttk.Combobox(row, textvariable=var, values=vals,
+                             width=WIDGET_W + 8)
+            w.pack(side='left')
+            w.bind('<<ComboboxSelected>>',
+                   lambda e, f=field: self._on_sample_num(f))
+            self.rows.append((field, var, 'sample_num', None))
         else:
             lo, hi = field.get('rng', (0, 255))
             scale = field.get('scale')
@@ -390,6 +447,8 @@ class FormBuilder:
                 var.set(str(val))
             elif wtype == 'enum':
                 var.set(aux[0].get(val, ''))
+            elif wtype == 'sample_num':
+                var.set(self._sample_display(val))
             else:
                 scale = aux[0]
                 var.set(('%.2f' % (val / scale)) if scale else str(val))
@@ -439,6 +498,198 @@ class FormBuilder:
                     storage_kind(field), raw)
         self._changed()
 
+    def _sample_choices(self):
+        """(values, display->sample-number) for the block sample-number
+        comboboxes, built once from the bank's valid user samples."""
+        c = getattr(self, '_samp_choices', None)
+        if c is None:
+            d2n, vals = {}, []
+            buf = self.bank.buf.get('sample')
+            if buf is not None:
+                for si in range(F.SAMPLE_COUNT):
+                    if F.is_valid(buf, 'sample', si):
+                        sn = F.SAMPLE_USER_BASE + si
+                        d = self._sample_display(sn)
+                        if d not in d2n:
+                            d2n[d] = sn
+                            vals.append(d)
+            c = self._samp_choices = (vals, d2n)
+        return c
+
+    def _sample_display(self, sn):
+        """Human-readable label for a sample number: the WAV/sample name plus
+        its number, or a preset/empty hint. Used by the form comboboxes."""
+        if not sn:
+            return '(empty)'
+        if F.SAMPLE_USER_BASE <= sn <= F.SAMPLE_USER_END:
+            si = sn - F.SAMPLE_USER_BASE
+            if self.bank.buf.get('sample') is not None and \
+                    F.is_valid(self.bank.buf['sample'], 'sample', si):
+                return '%s  [0x%04X]' % (self.bank.sample_label(sn), sn)
+        return '0x%04X  (preset/expansion)' % sn
+
+    def _on_sample_num(self, field):
+        r = self._row_for(field)
+        if not r:
+            return
+        _vals, d2n = self._sample_choices()
+        sn = d2n.get(r[1].get())
+        if sn is None:
+            return
+        F.set_field(self.bank.buf[self.bk],
+                    F.record_offset(self.fk, self._index) + field['off'],
+                    'u16', sn)
+        self._changed()
+
+
+class BlockLayoutGrid(tk.Frame):
+    """Graphical Block-Layout editor for one instrument OSC.
+
+    Mirrors the owner's manual "INST / Block Layout Edit" screen: velocity on
+    the Y axis (one row per velocity layer, labelled with that layer's block
+    letter and Velocity Bottom) and Round Robin on the X axis. Each cell shows
+    the name of the sample assigned to that layer/round-robin block (its WAV
+    filename as a fallback), or the block letter when the block is empty.
+    Positions the eight blocks do not reach are greyed and inert. Clicking a
+    cell invokes the host-supplied *on_edit* callback so it can open an editor
+    for that block.
+
+    The eight round-robin columns at full sample-name width are wider than a
+    comfortable window, so the grid sits in a horizontal-scroll viewport: the
+    window stays compact while a scrollbar (or the mouse wheel) pans to the
+    columns that do not fit.
+    """
+
+    ROWS = 8
+    COLS = 8
+    CELL_W = 20          # characters of sample name shown inside a cell
+
+    def __init__(self, parent, app, on_edit):
+        super().__init__(parent)
+        self.app = app
+        self.on_edit = on_edit
+        self.inst_idx = None
+        self.osc_var = tk.StringVar(value='OSC1')
+        self._cells = {}         # (layer, rr) -> tk.Button
+        self._row_headers = {}   # layer -> tk.Label
+        self._build()
+
+    def _build(self):
+        bar = tk.Frame(self)
+        bar.pack(fill='x', pady=(0, 2))
+        tk.Label(bar, text='Block Layout  —  velocity (Y) x round robin (X):',
+                 font=('TkDefaultFont', 9, 'bold')).pack(side='left')
+        for name in ('OSC1', 'OSC2'):
+            tk.Radiobutton(bar, text=name, variable=self.osc_var, value=name,
+                           command=self.refresh).pack(side='left', padx=3)
+        # Eight round-robin columns at full sample-name width are wider than a
+        # comfortable window, so the grid lives in a horizontal-scroll viewport:
+        # the window stays compact while a scrollbar (or the wheel) reveals the
+        # columns that do not fit.  Each cell keeps its full name width.
+        canvas = tk.Canvas(self, height=1, highlightthickness=0)
+        hsb = ttk.Scrollbar(self, orient='horizontal', command=canvas.xview)
+        box = tk.Frame(canvas)
+        canvas.create_window((0, 0), window=box, anchor='nw')
+        box.bind('<Configure>',
+                 lambda e: canvas.configure(scrollregion=canvas.bbox('all')))
+        canvas.configure(xscrollcommand=hsb.set)
+        self.canvas = canvas
+        tk.Label(box, text='', width=11).grid(row=0, column=0)
+        for rr in range(self.COLS):
+            tk.Label(box, text='RR%d' % (rr + 1), width=self.CELL_W, bd=1,
+                     relief='groove', font=('TkDefaultFont', 8)
+                     ).grid(row=0, column=rr + 1)
+        for lay in range(self.ROWS):
+            hdr = tk.Label(box, text='', width=11, anchor='w',
+                           font=('TkDefaultFont', 8))
+            hdr.grid(row=lay + 1, column=0, sticky='w')
+            self._row_headers[lay] = hdr
+            for rr in range(self.COLS):
+                b = tk.Button(box, text='', width=self.CELL_W, bd=1,
+                              font=('TkDefaultFont', 8),
+                              command=lambda l=lay, x=rr: self._click(l, x))
+                b.grid(row=lay + 1, column=rr + 1, sticky='nsew')
+                self._cells[(lay, rr)] = b
+        # Fit the viewport to the grid's natural height so all eight velocity
+        # rows are visible, then show it with the scrollbar underneath.
+        self.update_idletasks()
+        grid_h = box.winfo_reqheight()
+        if grid_h < 40:                       # not computed yet -> estimate
+            import tkinter.font as tkfont
+            ls = tkfont.Font(font=('TkDefaultFont', 8)).metrics('linespace')
+            grid_h = (self.ROWS + 1) * (ls + 8)
+        canvas.configure(height=grid_h)
+        canvas.pack(fill='x')
+        hsb.pack(fill='x')
+
+        def _wheel(e):
+            canvas.xview_scroll(-1 if e.delta > 0 else 1, 'units')
+        for w in (canvas, box):
+            w.bind('<MouseWheel>', _wheel)
+            w.bind('<Button-4>',
+                   lambda e: canvas.xview_scroll(-1, 'units'))
+            w.bind('<Button-5>',
+                   lambda e: canvas.xview_scroll(1, 'units'))
+
+    def osc_base(self):
+        return F.OSC1_BASE if self.osc_var.get() == 'OSC1' else F.OSC2_BASE
+
+    def show(self, inst_idx):
+        self.inst_idx = inst_idx
+        self.refresh()
+
+    def refresh(self):
+        buf = self.app.bank.buf.get('instrument') if self.app else None
+        if buf is None or self.inst_idx is None:
+            for lay in range(self.ROWS):
+                self._row_headers[lay].config(text='')
+                for rr in range(self.COLS):
+                    self._cells[(lay, rr)].config(
+                        text='', state='disabled', bg='#d9d9d9', relief='flat')
+            return
+        rec = F.record_offset('instrument', self.inst_idx)
+        layout = F.osc_block_layout(buf, rec, self.osc_base())
+        for lay in range(self.ROWS):
+            row = layout[lay]
+            vb = row['velocity_bottom']
+            on = vb > 0
+            letter = row['cells'][0][1] if row['cells'] else '-'
+            self._row_headers[lay].config(
+                text=('%s  %d' % (letter, vb)) if on else ('%s  off' % letter),
+                fg='#000' if on else '#9a9a9a')
+            for rr in range(self.COLS):
+                b = self._cells[(lay, rr)]
+                cell = row['cells'][rr] if rr < len(row['cells']) else None
+                if cell is None:
+                    b.config(text='', state='disabled', bg='#d9d9d9',
+                             relief='flat')
+                    continue
+                _col, letter, _bidx, sn = cell
+                if sn:
+                    label = self.app.bank.sample_label(sn)
+                    b.config(text=label[:self.CELL_W], state='normal',
+                             bg='#cfe8fc' if on else '#ededed',
+                             relief='raised')
+                else:
+                    b.config(text='%s -' % letter, state='normal',
+                             bg='#f2f2f2' if on else '#e4e4e4',
+                             relief='groove')
+
+    def _click(self, lay, rr):
+        if self.inst_idx is None or not self.app:
+            return
+        buf = self.app.bank.buf.get('instrument')
+        if buf is None:
+            return
+        rec = F.record_offset('instrument', self.inst_idx)
+        layout = F.osc_block_layout(buf, rec, self.osc_base())
+        row = layout[lay]
+        if rr >= len(row['cells']):
+            return
+        _col, letter, bidx, _sn = row['cells'][rr]
+        if self.on_edit:
+            self.on_edit(self.inst_idx, self.osc_base(), bidx, lay, rr)
+
 
 class EditorPanel(tk.Frame):
     """Left record list + right form + reference readout for one buffer."""
@@ -485,6 +736,11 @@ class EditorPanel(tk.Frame):
 
         right = tk.Frame(body)
         right.pack(side='left', fill='both', expand=True, padx=(6, 0))
+        if self.bk == 'instrument':
+            self.grid = BlockLayoutGrid(right, self.app, self.on_grid_edit)
+            self.grid.pack(side='top', fill='x', pady=(0, 4))
+        else:
+            self.grid = None
         self.refs = tk.Text(right, height=11, wrap='word', relief='sunken',
                             bg='#fbfbfb', state='disabled')
         self.refs.pack(side='bottom', fill='x', pady=(4, 0))
@@ -520,6 +776,18 @@ class EditorPanel(tk.Frame):
         idx = self._items[sel[0]]
         self.form.populate(idx)
         self.update_refs(idx)
+        if self.grid:
+            self.grid.show(idx)
+
+    def on_grid_edit(self, inst_idx, osc_base, block_index, layer, rr):
+        """Open the block editor for a clicked block-layout grid cell."""
+        BlockEditDialog(self, self.app, inst_idx, osc_base, block_index,
+                        layer, rr, self._on_block_edited)
+
+    def _on_block_edited(self):
+        """Refresh form, readout, grid and status after the block editor wrote."""
+        self.on_select()
+        self.app.update_status()
 
     def on_change(self, bk):
         self.app.update_status()
@@ -533,6 +801,8 @@ class EditorPanel(tk.Frame):
                 self.list.delete(i)
                 self.list.insert(i, '%4d  %s%s'
                                  % (ri, name, '' if valid else '  [empty]'))
+        if self.grid:
+            self.grid.refresh()
 
     def _select_index(self, idx):
         """Select the list row for record idx if it is currently visible."""
@@ -701,6 +971,140 @@ class EditorPanel(tk.Frame):
 
     def _refs_cat(self, idx):
         self._set_refs('Category index %d' % idx)
+
+
+class BlockEditDialog(tk.Toplevel):
+    """Editor for one Block-Layout cell: Velocity Bottom, Num Of Round Robin,
+    the block's WAV (shown by name), and Level / Transpose / Tune. Writes to
+    the live instrument buffer on OK; Cancel discards."""
+
+    def __init__(self, parent, app, inst_idx, osc_base, block_index,
+                 layer, rr, on_done):
+        super().__init__(parent)
+        self.app = app
+        self.inst_idx = inst_idx
+        self.osc_base = osc_base
+        self.block_index = block_index
+        self.layer = layer
+        self.rr = rr
+        self.on_done = on_done
+        self.resizable(False, False)
+        self.transient(parent)
+        self.title('Block %s  —  Layer %d · Round Robin %d'
+                   % ('ABCDEFGH'[block_index], layer + 1, rr + 1))
+        self._sample_number = None
+        self._build()
+        self._populate()
+        self.grab_set()
+
+    def _build(self):
+        f = tk.Frame(self)
+        f.pack(fill='both', expand=True, padx=10, pady=8)
+        lf = tk.LabelFrame(f, text='Velocity layer %d' % (self.layer + 1))
+        lf.pack(fill='x', pady=4)
+        tk.Label(lf, text='Velocity Bottom:').grid(row=0, column=0, sticky='w')
+        self.vb_var = tk.IntVar()
+        tk.Spinbox(lf, from_=0, to=127, textvariable=self.vb_var,
+                   width=6).grid(row=0, column=1, sticky='w', padx=4)
+        tk.Label(lf, text='(0 = Off)').grid(row=0, column=2, sticky='w')
+        tk.Label(lf, text='Num Of Round Robin:').grid(row=1, column=0,
+                                                      sticky='w')
+        self.rr_var = tk.IntVar()
+        tk.Spinbox(lf, from_=0, to=7, textvariable=self.rr_var,
+                   width=6).grid(row=1, column=1, sticky='w', padx=4)
+        wf = tk.LabelFrame(f, text='Sample block %s — WAV'
+                           % 'ABCDEFGH'[self.block_index])
+        wf.pack(fill='x', pady=4)
+        self.wav_var = tk.StringVar()
+        tk.Label(wf, textvariable=self.wav_var, anchor='w', width=44,
+                 relief='sunken').grid(row=0, column=0, columnspan=3,
+                                       sticky='ew', padx=2, pady=2)
+        tk.Button(wf, text='Set WAV…', command=self.set_wav).grid(
+            row=1, column=0, sticky='w')
+        tk.Button(wf, text='Clear', command=self.clear_wav).grid(
+            row=1, column=1, sticky='w', padx=4)
+        bf = tk.LabelFrame(f, text='Block tone')
+        bf.pack(fill='x', pady=4)
+        self.level_var = tk.IntVar()
+        self.transpose_var = tk.IntVar()
+        self.tune_var = tk.IntVar()
+        tk.Label(bf, text='Level:').grid(row=0, column=0, sticky='w')
+        tk.Spinbox(bf, from_=0, to=100, textvariable=self.level_var,
+                   width=6).grid(row=0, column=1, sticky='w', padx=4)
+        tk.Label(bf, text='Transpose:').grid(row=0, column=2, sticky='w')
+        tk.Spinbox(bf, from_=-24, to=12, textvariable=self.transpose_var,
+                   width=6).grid(row=0, column=3, sticky='w', padx=4)
+        tk.Label(bf, text='Tune:').grid(row=1, column=0, sticky='w')
+        tk.Spinbox(bf, from_=0, to=100, textvariable=self.tune_var,
+                   width=6).grid(row=1, column=1, sticky='w', padx=4)
+        btns = tk.Frame(f)
+        btns.pack(fill='x', pady=(6, 0))
+        tk.Button(btns, text='OK', command=self.ok).pack(side='right')
+        tk.Button(btns, text='Cancel', command=self.destroy).pack(
+            side='right', padx=4)
+
+    def _populate(self):
+        buf = self.app.bank.buf.get('instrument')
+        rec = F.record_offset('instrument', self.inst_idx)
+        ob = self.osc_base
+        self.vb_var.set(F.get_field(buf, rec + ob + 20 + 8 * self.layer, 'u8'))
+        self.rr_var.set(F.get_field(buf, rec + ob + 21 + 8 * self.layer, 'u8'))
+        bb = rec + ob + 84 + 16 * self.block_index
+        self.level_var.set(F.get_field(buf, bb + 4, 'u8'))
+        self.transpose_var.set(F.get_field(buf, bb + 5, 's8'))
+        self.tune_var.set(F.get_field(buf, bb + 6, 'u8'))
+        self._sample_number = F.get_field(buf, bb, 'u16')
+        self._update_wav_label()
+
+    def _update_wav_label(self):
+        if self._sample_number:
+            lab = self.app.bank.sample_label(self._sample_number)
+            self.wav_var.set('#0x%04X  %s' % (self._sample_number, lab))
+        else:
+            self.wav_var.set('(no WAV — block is empty)')
+
+    def set_wav(self):
+        path = filedialog.askopenfilename(
+            title='Assign WAV',
+            filetypes=[('WAV audio', '*.WAV *.wav'), ('All files', '*.*')])
+        if not path:
+            return
+        sn = self.app.bank.sample_number_for_wav(path)
+        if sn is None:
+            messagebox.showinfo(
+                'WAV is not a bank sample',
+                'Not a sample in this bank yet — import it via the Samples '
+                'tab\'s "Import WAV…" first.\nFile: %s'
+                % os.path.basename(path))
+            return
+        self._sample_number = sn
+        self._update_wav_label()
+
+    def clear_wav(self):
+        self._sample_number = 0
+        self._update_wav_label()
+
+    def ok(self):
+        bank = self.app.bank
+        buf = bank.buf.get('instrument')
+        if buf is None:
+            self.destroy()
+            return
+        rec = F.record_offset('instrument', self.inst_idx)
+        ob = self.osc_base
+        F.set_field(buf, rec + ob + 20 + 8 * self.layer, 'u8',
+                    self.vb_var.get())
+        F.set_field(buf, rec + ob + 21 + 8 * self.layer, 'u8',
+                    self.rr_var.get())
+        bb = rec + ob + 84 + 16 * self.block_index
+        F.set_field(buf, bb, 'u16', self._sample_number or 0)
+        F.set_field(buf, bb + 4, 'u8', self.level_var.get())
+        F.set_field(buf, bb + 5, 's8', self.transpose_var.get())
+        F.set_field(buf, bb + 6, 'u8', self.tune_var.get())
+        bank.mark_dirty('instrument')
+        self.destroy()
+        if self.on_done:
+            self.on_done()
 
 
 class App(tk.Tk):

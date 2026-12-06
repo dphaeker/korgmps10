@@ -396,3 +396,63 @@ def create_instrument_record(buf, idx, name, category=0x80, level=100):
     buf[o + 29] = 0              # Flag: valid
     buf[o + 34] = level          # OSC1 INST Level
     return idx
+
+
+# --- Block Layout: velocity layers x round robin x sample blocks ---
+# Owner's manual "INST / Block Layout Edit": the device shows a grid with
+# velocity on the Y axis and Round Robin on the X axis, configured from up to
+# eight SAMPLE blocks (A-H). Each velocity layer stores a Velocity Bottom plus
+# a Num Of Round Robin (0-7), where N means N+1 round-robin "sets"; the blocks
+# fill the velocity layers in order, so a layer with N round robins consumes
+# N+1 consecutive blocks and its round-robin column R maps to that block.
+#
+# NOTE: this sequential model is verified against SNARE/HH/BASS (8 layers x 1
+# set = blocks A-H). 2TOM (1 layer, 2 blocks) does not fit it exactly, so the
+# GUI surfaces the live layout and flags records that don't match.
+
+OSC1_BASE = 32                   # record offset of OSC1 within an instrument
+OSC2_BASE = 288                  # record offset of OSC2 within an instrument
+
+
+def osc_velocity_layers(buf, rec_off, osc_base):
+    """[(VelocityBottom, NumOfRoundRobin) x 8] for one OSC of an instrument.
+
+    *rec_off* is the record's absolute offset in *buf* (record_offset(...));
+    *osc_base* is OSC1_BASE or OSC2_BASE."""
+    return [(get_field(buf, rec_off + osc_base + 20 + 8 * i, 'u8'),
+             get_field(buf, rec_off + osc_base + 21 + 8 * i, 'u8'))
+            for i in range(8)]
+
+
+def osc_block_sample_numbers(buf, rec_off, osc_base):
+    """[SampleNumber x 8] for one OSC's sample blocks A-H."""
+    return [get_field(buf, rec_off + osc_base + 84 + 16 * b, 'u16')
+            for b in range(8)]
+
+
+def osc_block_layout(buf, rec_off, osc_base):
+    """Map one OSC onto the device's Block Layout grid (velocity x round robin).
+
+    Returns 8 row dicts, one per velocity layer 1-8:
+        {'layer': int, 'velocity_bottom': int, 'round_robins': int,
+         'cells': [(col, block_letter, block_index, sample_number), ...]}
+    where *round_robins* = NumOfRoundRobin+1 (the number of sets) and *cells*
+    lists the grid positions that layer occupies. Blocks fill the layers in
+    order; a layer with N round robins uses N+1 consecutive blocks. Columns or
+    rows that fall outside the eight blocks are omitted (the grid grays them).
+    """
+    layers = osc_velocity_layers(buf, rec_off, osc_base)
+    samples = osc_block_sample_numbers(buf, rec_off, osc_base)
+    rows = []
+    cursor = 0                   # next block index to assign
+    for i, (vb, rr) in enumerate(layers):
+        sets = rr + 1
+        cells = []
+        for col in range(sets):
+            bi = cursor + col
+            if bi < 8:
+                cells.append((col, 'ABCDEFGH'[bi], bi, samples[bi]))
+        cursor += sets
+        rows.append({'layer': i + 1, 'velocity_bottom': vb,
+                     'round_robins': sets, 'cells': cells})
+    return rows

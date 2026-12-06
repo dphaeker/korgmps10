@@ -118,6 +118,9 @@ list). Created automatically on every GUI load (label `load`) and on demand via
   records.
 - **Import / create** — the Samples tab adds an **Import WAV…** button and the
   Instruments tab a **New Instrument…** button to the filter row (§4.1).
+- **Block Layout grid (Instruments tab)** — a graphical velocity × round-robin
+  view of the sample blocks, labelled by sample **name**; click a cell to edit
+  that block (§4.2).
 - **Edit form (right)** — data-driven, grouped into **collapsible** labelled
   sections (below) with `- Collapse all` / `+ Expand all` buttons; click a
   section header (▼/▶) to fold it. Scrollable. Widgets are typed (spinbox /
@@ -172,6 +175,31 @@ Enums are stored as single bytes; BPM uses a ×100 scale spinbox.
   free slot, ready to edit.
 - Both run after the load-time restore point, and neither overwrites an existing
   WAV or record.
+
+### 4.2 Block Layout grid (Instruments tab)
+
+The Instruments tab opens with a graphical **Block Layout** editor that mirrors
+the device's *INST / Block Layout Edit* screen: **velocity** down the rows (one
+per velocity layer, each labelled with its block letter and Velocity Bottom) and
+**Round Robin** across the columns. Every cell shows the **name** of the sample
+assigned to that layer/round-robin block — its WAV filename only as a fallback —
+so a kit reads at a glance instead of as a wall of sample numbers; positions the
+eight blocks do not reach are greyed and inert. **Click any cell** to open its
+block editor (Velocity Bottom, Num Of Round Robin, the block's WAV, and
+Level / Transpose / Tune), and the **OSC1 / OSC2** radios above the grid switch
+oscillator.
+
+Eight full-width name columns are wider than a comfortable window, so the grid
+sits in a **horizontal-scroll viewport**: drag the scrollbar beneath it (or use
+the mouse wheel) to pan to the columns that do not fit, keeping the window a
+compact **1200 × 780**. The form's *Sample Number* fields are name-picking
+comboboxes as well.
+
+> **2TOM caveat.** SNARE, HH and BASS each use one velocity layer with a single
+> round-robin set, fitting the grid one block per layer exactly. **2TOM** instead
+> uses one velocity layer with **two** populated blocks; the grid renders that
+> honestly, but how the device behaves for that arrangement is **not yet
+> verified**.
 
 ---
 
