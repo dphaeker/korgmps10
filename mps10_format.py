@@ -341,10 +341,16 @@ def is_valid(buf, kind, index):
     return get_field(buf, record_offset(kind, index) + flag_off, "u8") == 0x00
 
 # --- Checksum ---
-# The 16-bit value at header 0x10 is the RFC 1071 "Internet checksum" of the
-# payload: the one's-complement of the one's-complement sum of the payload read
-# as little-endian 16-bit words (end-around carry; an odd final byte is padded
-# with 0x00). The payload is everything after the 512-byte header; its length
+# The 16-bit value at header 0x10 is an Internet-style (RFC 1071) checksum of
+# the payload read as little-endian 16-bit words (an odd final byte is padded
+# with 0x00), with one quirk: the MPS-10 folds the carry back ONCE, not until
+# no carry is left. Sum all words, fold once ((s & 0xFFFF) + (s >> 16)), keep
+# the low 16 bits and invert. When that single fold itself carries, the device
+# value is 1 higher than the textbook RFC 1071 value. This was found from
+# device-made files (Zserww 7FEF, Zser34 E275, where RFC 1071 gives 7FEE and
+# E274) and confirmed by the import bisect: of 26 test banks, every one that
+# imported had one-fold checksums and every one that failed ("Import Error")
+# had at least one file carrying the RFC 1071 value instead. The payload is everything after the 512-byte header; its length
 # is the u32 at header 0x04. Bytes 0x12-0x13 stay 0x00. Verified against every
 # device-made .dat in two All User Data exports (kit, instrument, sample, both
 # categories, global, recorder, startup_param, LOOPER/user_looper).
@@ -369,8 +375,7 @@ def compute_checksum(buf):
     if len(p) % 2:
         p += b'\0'
     s = sum(struct.unpack('<%dH' % (len(p) // 2), p))
-    while s >> 16:
-        s = (s & 0xFFFF) + (s >> 16)
+    s = (s & 0xFFFF) + (s >> 16)     # one fold only, like the device
     return ~s & 0xFFFF
 
 
@@ -421,6 +426,8 @@ def create_sample_record(buf, idx, name, frames,
     set_field(buf, o + 32, 'u32', 0)                     # Loop Point
     buf[o + 36] = 0                                      # Loop Off
     buf[o + 37] = beat
+    if bpm and measure == 0xFFFF:
+        measure = 1          # the device never stores a BPM with Measure Off
     set_field(buf, o + 38, 'u16', measure)
     set_field(buf, o + 40, 'u16', bpm)
     buf[o + 42] = category
@@ -446,9 +453,24 @@ def device_fixups(kind, buf):
         o = record_offset('sample', i)
         if o + RECORD_SIZE['sample'] > len(buf):
             break
-        if buf[o + 43] == 0x00 and buf[o + SAMPLE_BYTE48] == 0:
+        if buf[o + 43] != 0x00:
+            continue
+        changed = False
+        if buf[o + SAMPLE_BYTE48] == 0:
             buf[o + SAMPLE_BYTE48] = 100
-            n += 1
+            changed = True
+        # A BPM with Measure Off was rejected on import (device test 13);
+        # the device itself stores Measure 1 with a BPM.
+        if get_field(buf, o + 40, 'u16') and \
+                get_field(buf, o + 38, 'u16') == 0xFFFF:
+            set_field(buf, o + 38, 'u16', 1)
+            changed = True
+        # Loop Off with a Loop Point is never written by the device and was
+        # rejected together with the case above (device test 5).
+        if buf[o + 36] == 0 and get_field(buf, o + 32, 'u32'):
+            set_field(buf, o + 32, 'u32', 0)
+            changed = True
+        n += changed
     return n
 
 

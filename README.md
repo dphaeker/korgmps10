@@ -30,6 +30,14 @@ python3 mps10_checksum.py check /path/to/bank
 python3 mps10_checksum.py fix   /path/to/bank   # backs up each file first
 ```
 
+To see a bank as text (every sample, INST and kit, what links to what, and
+a list of problems), or compare two banks field by field:
+
+```bash
+python3 mps10_report.py /path/to/bank [--full] > bank.txt
+python3 mps10_report.py diff /path/to/bankA /path/to/bankB
+```
+
 Only the Python standard library is needed (Tkinter included). See
 [`mps10_gui_guide.md`](mps10_gui_guide.md) for how to drive it.
 

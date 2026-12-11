@@ -59,6 +59,12 @@ class TestCreateSampleRecord(unittest.TestCase):
         self.assertEqual(self.buf[o + 42], 0x80)                         # Category
         self.assertEqual(self.buf[o + 43], 0)                            # Flag valid
 
+    def test_bpm_sets_measure(self):
+        idx = F.find_free_slot(self.buf, 'sample')
+        F.create_sample_record(self.buf, idx, 'LOOP', frames=10, bpm=12000)
+        o = F.record_offset('sample', idx)
+        self.assertEqual(F.get_field(self.buf, o + 38, 'u16'), 1)
+
     def test_end_plus_one_matches_frames(self):
         # the sample->WAV resolution key: End+1 == WAV frame count
         idx = F.find_free_slot(self.buf, 'sample')

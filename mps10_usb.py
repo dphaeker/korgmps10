@@ -158,6 +158,9 @@ def plan(bank, root, name):
         w.append('The drive or folder does not exist.')
     if free is not None and free < size:
         w.append('Not enough free space on the drive.')
+    wav_bytes = sum(os.path.getsize(s) for s, r in files
+                    if r.upper().endswith('.WAV'))
+    info['wav_bytes'] = wav_bytes
     if not info['formatted']:
         w.append('No MPS_10 folder on this drive yet. The manual says to '
                  'format the drive on the MPS-10 first; the folders will be '

@@ -439,9 +439,11 @@ kit pad → instrument automatically (the live readout in §5).
 
 ### The checksum — solved
 
-The 16-bit value at `0x10` is the **RFC 1071 Internet checksum** of the payload
+The 16-bit value at `0x10` is an **Internet-style checksum** of the payload
 (everything after the 512-byte header): add the payload up as little-endian
-16-bit words, fold carries back into the low 16 bits, invert. It matches every
+16-bit words, fold the carry back into the low 16 bits once (not repeatedly,
+unlike RFC 1071), invert. A file with the wrong value makes the whole All User
+Data import fail with "Import Error". It matches every
 device-made `.dat` in the exports (details in `korgmps10.md` §7). The editor
 writes it on every save.
 
