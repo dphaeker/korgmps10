@@ -351,6 +351,10 @@ def recompute_checksum(buf):
 
 
 # --- New-record creation helpers ---
+OSC1_BASE = 32                   # record offset of OSC1 within an instrument
+OSC2_BASE = 288                  # record offset of OSC2 within an instrument
+
+
 def find_free_slot(buf, kind):
     """Index of the first invalid (free) record slot, or None if full."""
     for i in range(RECORD_COUNT[kind]):
@@ -384,17 +388,55 @@ def create_sample_record(buf, idx, name, frames,
     return idx
 
 
+def _init_osc(buf, o, osc_base, level=100):
+    """Device defaults for one OSC, copied from INSTs made on the MPS-10:
+    Shot / Poly, level 100, velocity response On with a linear 1..127 curve
+    (Level 1 -> 100), one velocity layer from velocity 1, blocks at level 100
+    with Decay 100 / Decay Curve 2, Block DISP A-H."""
+    b = o + osc_base
+    buf[b + 0] = 0                 # Trigger: Shot
+    buf[b + 1] = 0                 # Poly
+    buf[b + 2] = level             # OSC level
+    buf[b + 3] = 0                 # Master Tune: Disable
+    buf[b + 4] = 1                 # Velocity response On
+    buf[b + 5:b + 8] = bytes([1, 127, 127])      # Velocity 1-3
+    buf[b + 8:b + 11] = bytes([1, 100, 100])     # Level 1-3
+    buf[b + 11] = buf[b + 12] = 0  # Curve A/B Linear
+    for i in range(8):             # layer 1 from velocity 1, others Off
+        buf[b + 20 + 8 * i] = 1 if i == 0 else 0
+        buf[b + 21 + 8 * i] = 0
+    for i in range(8):
+        bb = b + 84 + 16 * i
+        set_field(buf, bb, 'u16', 0)
+        buf[bb + 4] = 100          # level
+        buf[bb + 5] = 0            # transpose
+        buf[bb + 6] = 0            # tune
+        buf[bb + 7] = 0            # envelope off
+        buf[bb + 8] = 0            # attack
+        buf[bb + 9] = 100          # decay
+        buf[bb + 10] = 2           # decay curve
+    for i in range(8):
+        buf[b + 212 + i] = i       # Block DISP A-H
+
+
 def create_instrument_record(buf, idx, name, category=0x80, level=100):
-    """Write a fresh, minimal instrument record: name, INST Level (global and
-    OSC1), Category, valid flag. Everything else starts at 0 for the user to
-    edit. Returns idx."""
+    """Write a fresh instrument record with the device's defaults (see
+    _init_osc): name, INST Level, Category, valid flag, OSC1 on and OSC2 off,
+    no samples assigned yet. Returns idx.
+
+    (Before 2026-12 this zeroed the velocity curve, which made new INSTs
+    silent on the device.)"""
     _clear_record(buf, 'instrument', idx)
     o = record_offset('instrument', idx)
     set_field(buf, o, 'name', name, 24)
     buf[o + 24] = level          # INST Level
+    buf[o + 25] = 0              # Transpose
+    buf[o + 26] = 0              # BPM refer: OSC1 Block A
+    buf[o + 27] = 0              # OSC2 Off
     buf[o + 28] = category       # Category
     buf[o + 29] = 0              # Flag: valid
-    buf[o + 34] = level          # OSC1 INST Level
+    _init_osc(buf, o, OSC1_BASE, level)
+    _init_osc(buf, o, OSC2_BASE, 100)
     return idx
 
 
@@ -410,8 +452,6 @@ def create_instrument_record(buf, idx, name, category=0x80, level=100):
 # set = blocks A-H). 2TOM (1 layer, 2 blocks) does not fit it exactly, so the
 # GUI surfaces the live layout and flags records that don't match.
 
-OSC1_BASE = 32                   # record offset of OSC1 within an instrument
-OSC2_BASE = 288                  # record offset of OSC2 within an instrument
 
 
 def osc_velocity_layers(buf, rec_off, osc_base):

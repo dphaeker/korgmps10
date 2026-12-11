@@ -117,8 +117,8 @@ PAD EDIT screen on p.21):
 |---|---|
 | KIT | TOP (kit list) · KIT (name, level, BPM base pad) · PAD (PAD EDIT: INST, level, pan, mode, pitch offset, IFX assign, plus decay / outputs / fixed velocity) · CC (transpose, note delay, CC effect, filter, which pads the CC pads control) · F.SW · PEDAL · EQ · IFX · MFX |
 | INST | INST (pad, INST, level, transpose, BPM refer, OSC2, category, OSC1/OSC2 level/tune/trigger/mono-poly) · VELOCITY (with the curve drawn) · LAYOUT (Block Layout grid) · BLOCK (Block Edit A-H) |
-| SAMPLE | SAMPLE (sample list, Import WAV) · EDIT (waveform with Start / Loop / End markers, name, BPM, beat, measure, category) |
-| UTILITY | DATA (open, write, save copy, revert, backup, open the classic editor) · INST CAT · SAMPLE CAT |
+| SAMPLE | SAMPLE (sample list, Import WAV, New INST from WAVs) · EDIT (waveform with Start / Loop / End markers, name, BPM, beat, measure, category) |
+| UTILITY | DATA (open, write, save copy, import a folder, revert, backup, open the classic editor) · INST CAT · SAMPLE CAT |
 
 **Mouse and keyboard**
 
@@ -134,6 +134,53 @@ PAD EDIT screen on p.21):
 | Page Up / Page Down | KIT - / KIT + |
 | Esc | EXIT |
 | Ctrl-S (Cmd-S on a Mac) | WRITE |
+
+### Building INSTs and kits from WAV files
+
+**New INST from WAVs…** (INST page, SAMPLE page) — pick 1-16 WAVs. A preview
+shows where each file lands before anything is written:
+
+![New INST from WAV files](docs/import_quick.png)
+
+- *Files are* — **auto-detect** reads velocity tags from the names (`_V3`, or a
+  folder called `… V3`) and treats `_a`/`_b`/`_c` tails as round robins;
+  untagged files become one velocity layer each, softest first in name order.
+  **velocity layers** / **round robins** force one or the other.
+- Each OSC has 8 blocks (A-H). Layer 1 is the loudest, as in the device's own
+  INSTs (layer 1 from velocity 113, layer 8 from 1). Blocks left over after
+  one per layer become extra round robins, loudest layers first.
+- **Use OSC2 for more than 8 files** (*experimental*) puts the soft layers on
+  OSC2 and the loud ones on OSC1, and uses the OSCs' velocity levels so only
+  one sounds at a time. Not yet confirmed on the device: untick it for a
+  plain 8-block INST.
+- The WAVs are copied into `SAMPLE/NNNN.WAV` (number = sample index), sample
+  records are made, and the INST and samples go into the chosen category
+  (created if needed). Samples already in the bank with the same name and
+  length are reused. *Assign to PAD n* puts the INST on the selected pad.
+
+**Import a folder…** (INST page, UTILITY / DATA) — pick a folder such as a
+drum library. Every instrument folder becomes one INST:
+
+![Import a folder of WAVs](docs/import_batch.png)
+
+- a folder of velocity sub-folders (`KICK/KICK V1 … KICK V11`) = one INST;
+- a folder of WAVs = one INST; loop folders (`LOOP` in the path, or names
+  with `_86_BPM`) give one Repeat INST per loop, unticked to start with.
+- Rename an INST by clicking its name; untick what you don't want.
+- **Make kits named …** lays the drums out like the preset kits: pad 1 snare,
+  2 rim, 3 kick (doubled on trigger A), 4-6 toms, 7 crash, 8 ride, 9 open hat,
+  10 closed hat, pedal hi-hat foot; the rest fill B-D and any free pads. The
+  *Kit pad* column shows where each will go (`K2 7` = pad 7 of the second
+  kit). Kits go into empty kit slots (an untouched "Init Kit" counts as
+  empty).
+
+![The imported kit](docs/import_kit_after.png)
+
+Nothing is written until **WRITE**. **Revert** also deletes the WAVs the
+import copied. Because of the checksum (§7), try it with **Save copy** first:
+it now writes a complete bank folder (the `.dat` files plus `SAMPLE/` and the
+rest), which you can put on the device under `MPS_10/ALL_DATA2/` as a new
+bank to load.
 
 **Names that come from the Korg docs.** Effect types and the names of their
 parameters (Insert FX / Main FX pages) come from `MPS10_MIDIFXimp.txt`. Preset

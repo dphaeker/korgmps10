@@ -44,6 +44,7 @@ class Bank:
         self.dirty = set()
         self.orig = {}
         self.backup_path = None
+        self.new_wavs = []          # WAVs copied in since the last save
         self.load()
         self.build_wav_map()
         # Guarantee a restore point exists on disk BEFORE any edit.
@@ -168,15 +169,37 @@ class Bank:
         return bpath, note
 
     def save_all(self):
+        self.new_wavs = []           # saved: they now belong to the bank
         results = []
         for kind in sorted(self.dirty):
             results.append((kind,) + self.save_kind(kind))
         return results
 
-    def save_copy(self, dest_dir):
-        """Write all loaded buffers to dest_dir (no checksum change)."""
+    def save_copy(self, dest_dir, with_files=True):
+        """Write all loaded buffers to dest_dir (no checksum change).
+
+        With *with_files* the rest of the bank folder (SAMPLE/ WAVs,
+        startup_param.dat, LOOPER/ ...) is copied too, so dest_dir is a
+        complete bank the MPS-10 can load. Files already there with the same
+        size are skipped."""
         os.makedirs(dest_dir, exist_ok=True)
         written = []
+        if with_files and os.path.abspath(dest_dir) != \
+                os.path.abspath(self.path):
+            own = set(self.FILES.values())
+            for root, dirs, files in os.walk(self.path):
+                rel = os.path.relpath(root, self.path)
+                dirs[:] = [d for d in dirs if not d.startswith('.')]
+                for fn in files:
+                    if fn.startswith('.') or (rel == '.' and fn in own):
+                        continue
+                    src = os.path.join(root, fn)
+                    dst = os.path.join(dest_dir, rel, fn)
+                    if os.path.exists(dst) and \
+                            os.path.getsize(dst) == os.path.getsize(src):
+                        continue
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    shutil.copy2(src, dst)
         for kind in self.buf:
             if self.buf[kind] is None:
                 continue
@@ -252,22 +275,10 @@ class Bank:
             raise ValueError('Could not read WAV:\n%s' % e)
         if self.buf.get('sample') is None:
             raise ValueError('Sample data is not loaded.')
-        idx = F.find_free_slot(self.buf['sample'], 'sample')
-        if idx is None:
-            raise ValueError('No free sample slots.')
-        sample_dir = os.path.join(self.path, S.sample_subdir())
-        os.makedirs(sample_dir, exist_ok=True)
-        nums = []
-        for p in glob.glob(sample_dir + '/*.WAV') + glob.glob(sample_dir + '/*.wav'):
-            b = os.path.basename(p).split('.')[0]
-            if b.isdigit():
-                nums.append(int(b))
-        wav_num = idx if idx not in nums else ((max(nums) + 1) if nums else 0)
-        dest = os.path.join(sample_dir, '%04d.WAV' % wav_num)
-        shutil.copy2(src, dest)
-        name = os.path.splitext(os.path.basename(src))[0][:24]
-        F.create_sample_record(self.buf['sample'], idx, name, frames)
-        self.mark_dirty('sample')
+        import mps10_import as MI
+        num = MI.add_sample(self, src, category=0x80)
+        idx = num - F.SAMPLE_USER_BASE
+        dest = os.path.join(self.path, S.sample_subdir(), '%04d.WAV' % idx)
         self.build_wav_map()
         return idx, dest, (rate, ch, width)
 
@@ -286,3 +297,16 @@ class Bank:
         """Absolute path of the WAV a user sample resolves to, or ''."""
         wav = self.wav_for_sample(si)
         return os.path.join(self.path, S.sample_subdir(), wav) if wav else ''
+
+    def discard_new_wavs(self):
+        """Delete WAVs copied into SAMPLE/ since the last save (Revert)."""
+        n = 0
+        for p in self.new_wavs:
+            try:
+                os.remove(p)
+                n += 1
+            except OSError:
+                pass
+        self.new_wavs = []
+        self.build_wav_map()
+        return n
