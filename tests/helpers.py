@@ -92,6 +92,6 @@ def synth_bank(dir, checksum=CHECKSUM, with_wavs=False):
 
 def real_bank():
     """Path to the real User02 export, or None if not present."""
-    import mps10_gui as G
-    p = G.DEFAULT_BANK
+    import mps10_settings as S
+    p = S.default_bank()
     return p if os.path.isdir(p) else None

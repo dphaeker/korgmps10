@@ -18,7 +18,10 @@ for _p in (ROOT, HERE):
         sys.path.insert(0, _p)
 
 import mps10_format as F            # noqa: E402
-import mps10_gui as G               # noqa: E402
+try:
+    import mps10_gui_classic as G           # noqa: E402
+except Exception:                   # tkinter missing: GUI tests skip
+    G = None
 import helpers                      # noqa: E402
 
 try:
@@ -27,6 +30,7 @@ try:
 except Exception:
     tk = None
     _TK = False
+_TK = _TK and G is not None
 
 
 class TestGuiWorkflows(unittest.TestCase):

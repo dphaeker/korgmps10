@@ -1,5 +1,23 @@
 # korgmps10
-Python GUI to edit the Kit, Inst, Samples of a Korg MPS-10 user export by directly editing the .dat files. 
+Python GUI to edit the Kit, Inst, Samples of a Korg MPS-10 user export by directly editing the .dat files.
+
+The editor looks and works like the MPS-10's own front panel: the pads show
+what they play, and an LCD with the device's pages (KIT, PAD EDIT, CC PAD, EQ,
+Insert/Main FX, INST, Velocity, Block Layout, Block Edit, SAMPLE) is driven by
+the KIT / INST / SAMPLE / UTILITY buttons, EDIT / WRITE / EXIT and the VALUE
+knob.
+
+![Front-panel editor](docs/editor_pad_edit.png)
+
+```bash
+python3 mps10_gui.py                 # front-panel editor
+python3 mps10_gui.py /path/to/bank   # open a specific ALL_DATA2/<name> folder
+python3 mps10_gui_classic.py         # the older list/form editor
+```
+
+Only the Python standard library is needed (Tkinter included). See
+[`mps10_gui_guide.md`](mps10_gui_guide.md) for how to drive it.
+
 
 ## ⚠️ Disclaimer & Liability
 
