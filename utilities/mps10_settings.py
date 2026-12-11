@@ -2,7 +2,7 @@
 mps10_settings.py — machine-specific paths and folder names for the MPS-10 tools.
 
 Personal locations used to be hard-coded throughout the scripts. They now live
-in ``settings.json`` next to this file, which is **gitignored** because it
+in ``settings.json`` in the repository root, which is **gitignored** because it
 holds your own iCloud / Korg folder locations. Copy ``settings.example.json``
 to ``settings.json`` and set ``korgmps10_dir`` to get started.
 
@@ -15,8 +15,10 @@ import json
 import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SETTINGS_PATH = os.path.join(HERE, 'settings.json')
-EXAMPLE_PATH = os.path.join(HERE, 'settings.example.json')
+# settings.json lives in the repository root, next to mps10_gui.py
+ROOT = os.path.dirname(HERE)
+SETTINGS_PATH = os.path.join(ROOT, 'settings.json')
+EXAMPLE_PATH = os.path.join(ROOT, 'settings.example.json')
 
 # Device export layout below korgmps10_dir, used to derive the default bank.
 BANK_SUBPATH = ('MPS_10', 'ALL_DATA2', 'User02')

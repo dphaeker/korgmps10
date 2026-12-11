@@ -1,7 +1,7 @@
 """tests/test_block_layout.py — Block-Layout feature tests: the velocity x
-round-robin mapping helpers, the Bank sample/WAV resolution, and the GUI grid /
-sample combobox / block edit dialog. Hermetic (synthetic banks in a temp dir;
-the real bank is never written). GUI tests skip cleanly with no display."""
+round-robin mapping helpers and the Bank sample/WAV resolution. Hermetic
+(synthetic banks in a temp dir; the real bank is never written). The
+front-panel LAYOUT page is covered by test_panel_gui / test_drag_preset."""
 import os
 import sys
 import tempfile
@@ -10,25 +10,13 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-for _p in (ROOT, HERE):
+for _p in (ROOT, os.path.join(ROOT, 'utilities'), HERE):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
 import mps10_format as F            # noqa: E402
-try:
-    import mps10_gui_classic as G           # noqa: E402
-except Exception:                   # tkinter missing: GUI tests skip
-    G = None
 import helpers                      # noqa: E402
 import mps10_bank as B              # noqa: E402
-
-try:
-    import tkinter as tk            # noqa: E402
-    _TK = True
-except Exception:
-    tk = None
-    _TK = False
-_TK = _TK and G is not None
 
 VB8 = [113, 97, 81, 65, 49, 33, 17, 1]
 SN8 = [0x240F, 0x240E, 0x240D, 0x240B, 0x240C, 0x240A, 0x2408, 0x2409]
@@ -109,65 +97,6 @@ class TestBankSampleResolution(unittest.TestCase):
                          F.SAMPLE_USER_BASE + 1)
         self.assertIsNone(self.bank.sample_number_for_wav(
             os.path.join(self.dir, 'missing.WAV')))
-
-
-class TestBlockLayoutGui(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.mkdtemp(prefix='mps10_bl_')
-        cls.dir = helpers.synth_bank(cls.tmp, with_wavs=True)
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.tmp, ignore_errors=True)
-
-    def _build(self):
-        if not _TK:
-            self.skipTest('tkinter unavailable')
-        try:
-            return G.App(bank_path=self.dir)
-        except Exception as e:
-            self.skipTest('cannot open a Tk window here: %s' % e)
-
-    def test_grid_only_on_instrument_and_comboboxes_present(self):
-        app = self._build()
-        try:
-            self.assertIsInstance(app.panels['instrument'].grid,
-                                  G.BlockLayoutGrid)
-            self.assertIsNone(app.panels['sample'].grid)
-            self.assertIsNone(app.panels['kit'].grid)
-            fb = app.panels['instrument'].form
-            self.assertEqual(len([r for r in fb.rows if r[2] == 'sample_num']),
-                             16)                      # 8 blocks x OSC1 + OSC2
-            app.panels['instrument']._select_index(0)
-            self.assertEqual(len(app.panels['instrument'].grid._cells), 64)
-        finally:
-            app.destroy()
-
-    def test_block_edit_dialog_writes_back(self):
-        app = self._build()
-        try:
-            bank = app.bank
-            done = []
-            dlg = G.BlockEditDialog(app.panels['instrument'], app, 0,
-                                    F.OSC1_BASE, 0, 0, 0,
-                                    lambda: done.append(True))
-            dlg.vb_var.set(100)
-            dlg.rr_var.set(1)
-            dlg.level_var.set(80)
-            dlg._sample_number = F.SAMPLE_USER_BASE + 1
-            dlg.ok()
-            o = F.record_offset('instrument', 0)
-            buf = bank.buf['instrument']
-            self.assertEqual(F.get_field(buf, o + F.OSC1_BASE + 20, 'u8'), 100)
-            self.assertEqual(F.get_field(buf, o + F.OSC1_BASE + 21, 'u8'), 1)
-            self.assertEqual(F.get_field(buf, o + F.OSC1_BASE + 84, 'u16'),
-                             F.SAMPLE_USER_BASE + 1)
-            self.assertEqual(F.get_field(buf, o + F.OSC1_BASE + 88, 'u8'), 80)
-            self.assertEqual(done, [True])
-            self.assertIn('instrument', bank.dirty)
-        finally:
-            app.destroy()
 
 
 if __name__ == '__main__':
