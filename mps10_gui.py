@@ -45,6 +45,7 @@ import mps10_import as MI
 import mps10_audio as A
 import mps10_usb as U
 import mps10_preset as PR
+import mps10_usage as UG
 
 try:
     import mps10_presets as P
@@ -1866,6 +1867,7 @@ class BlockLayoutPage(InstBase):
         self.grid = tk.Canvas(row, width=196, height=220, bg=LCD_BG,
                               highlightthickness=0)
         self.grid.pack(side='left', padx=4, pady=4, anchor='n')
+        self.app._block_grids.append((self.grid, self))
         self.grid.bind('<ButtonPress-1>', self._press)
         self.grid.bind('<B1-Motion>', self._motion)
         self.grid.bind('<ButtonRelease-1>', self._release)
@@ -2327,6 +2329,619 @@ MODE_LABELS = [('kit', 'KIT'), ('inst', 'INST'), ('sample', 'SAMPLE'),
                ('utility', 'UTILITY')]
 
 
+# ------------------------------------------------------------ side panels --
+LIB_W = 310          # left library panel
+INSP_W = 492         # right inspector panel
+PANEL_BG = '#101114'
+
+
+class _Tabs(tk.Frame):
+    """A row of LCD-style tabs."""
+
+    def __init__(self, parent, names, on_pick, current=0):
+        super().__init__(parent, bg=PANEL_BG)
+        self.labels = []
+        self.on_pick = on_pick
+        for i, n in enumerate(names):
+            lab = tk.Label(self, text=n, font=F_LCD_S + ('bold',), padx=8,
+                           pady=4, cursor='hand2')
+            lab.pack(side='left', padx=(0, 2))
+            lab.bind('<Button-1>', lambda e, i=i: self.pick(i))
+            self.labels.append(lab)
+        self.show(current)
+
+    def show(self, i):
+        for k, lab in enumerate(self.labels):
+            lab.configure(bg=LCD_CYAN if k == i else LCD_TAB,
+                          fg='#000000' if k == i else LCD_DIM)
+
+    def pick(self, i):
+        self.show(i)
+        self.on_pick(i)
+
+
+class _List(tk.Frame):
+    """Titled listbox used by the library panel."""
+
+    def __init__(self, parent, title, height):
+        super().__init__(parent, bg=PANEL_BG)
+        self.title = tk.Label(self, text=title, bg=PANEL_BG, fg=LCD_CYAN,
+                              font=F_LCD_S + ('bold',), anchor='w')
+        self.title.pack(fill='x')
+        box = tk.Frame(self, bg=PANEL_BG)
+        box.pack(fill='both', expand=True)
+        self.lb = tk.Listbox(box, bg=LCD_BG, fg=LCD_FG, font=(FONT, 11),
+                             selectbackground='#123d22',
+                             selectforeground=LCD_CURSOR, activestyle='none',
+                             highlightthickness=1, highlightbackground=LCD_BOX,
+                             relief='flat', exportselection=False,
+                             height=height)
+        sb = tk.Scrollbar(box, command=self.lb.yview, width=8)
+        self.lb.configure(yscrollcommand=sb.set)
+        self.lb.pack(side='left', fill='both', expand=True)
+        sb.pack(side='left', fill='y')
+        self.items = []
+
+    def set_items(self, items, hot=()):
+        self.items = items
+        self.lb.delete(0, 'end')
+        for n, (raw, lab) in enumerate(items):
+            self.lb.insert('end', ('● ' if raw in hot else '   ') + lab)
+            if raw in hot:
+                self.lb.itemconfigure(n, foreground='#ffd27a')
+
+    def selected(self):
+        s = self.lb.curselection()
+        return self.items[s[0]][0] if s and s[0] < len(self.items) else None
+
+    def show(self, raw):
+        raws = [r for r, _l in self.items]
+        self.lb.selection_clear(0, 'end')
+        if raw in raws:
+            i = raws.index(raw)
+            self.lb.selection_set(i)
+            self.lb.see(i)
+
+
+class LibraryPanel(tk.Frame):
+    """Left panel. BROWSE: kits, INSTs and samples each in their own list.
+    Clicking one goes to it in the editor; whatever the editor shows is
+    selected here. The current kit's INSTs and samples are listed first
+    (marked ●). Details show where an item is used. FILES: WAVs in a folder.
+    Anything can be dragged onto a pad or a LAYOUT block."""
+
+    TABS = ('BROWSE', 'FILES')
+
+    def __init__(self, app):
+        super().__init__(app.main, bg=PANEL_BG, width=LIB_W)
+        self.app = app
+        self.pack_propagate(False)
+        self.tab = 0
+        self.last = None              # (kind, raw) shown in the details
+        self.files_dir = ''
+        self.files = []
+        self._drag = None
+        _Tabs(self, self.TABS, self.set_tab).pack(fill='x', padx=6,
+                                                  pady=(6, 2))
+        row = tk.Frame(self, bg=PANEL_BG)
+        row.pack(fill='x', padx=6, pady=2)
+        self.q = tk.StringVar()
+        tk.Entry(row, textvariable=self.q, bg='#15171c', fg=LCD_FG,
+                 insertbackground=LCD_FG, relief='flat', font=F_LCD,
+                 highlightthickness=1, highlightbackground=LCD_BOX).pack(
+                     side='left', fill='x', expand=True)
+        self.q.trace_add('write', lambda *a: self.fill())
+        self.unused = tk.BooleanVar(value=False)
+        tk.Checkbutton(row, text='unused', variable=self.unused,
+                       command=self.fill, bg=PANEL_BG, fg=LCD_DIM,
+                       selectcolor='#15171c', activebackground=PANEL_BG,
+                       highlightthickness=0, font=F_LCD_S).pack(
+                           side='left', padx=(4, 0))
+        self.stack = tk.Frame(self, bg=PANEL_BG)
+        self.stack.pack(fill='both', expand=True, padx=6)
+        self.browse = tk.Frame(self.stack, bg=PANEL_BG)
+        self.kits = _List(self.browse, 'KITS', 5)
+        self.insts = _List(self.browse, 'INSTS', 6)
+        self.samples = _List(self.browse, 'SAMPLES', 6)
+        for l in (self.kits, self.insts, self.samples):
+            l.pack(fill='both', expand=True, pady=(2, 0))
+        self.filebox = tk.Frame(self.stack, bg=PANEL_BG)
+        frow = tk.Frame(self.filebox, bg=PANEL_BG)
+        frow.pack(fill='x')
+        self.folder_lab = tk.Label(frow, text='(no folder)', bg=PANEL_BG,
+                                   fg=LCD_DIM, font=F_LCD_S, anchor='w')
+        self.folder_lab.pack(side='left', fill='x', expand=True)
+        PanelButton(frow, 'Folder...', self.pick_folder, w=74, h=22,
+                    led=False, font=(FONT, 9)).pack(side='right')
+        self.filelist = _List(self.filebox, 'WAV FILES', 20)
+        self.filelist.pack(fill='both', expand=True)
+        self.lists = {'kit': self.kits, 'inst': self.insts,
+                      'sample': self.samples, 'file': self.filelist}
+        for kind, l in self.lists.items():
+            l.lb.bind('<<ListboxSelect>>', lambda e, k=kind: self.picked(k))
+            l.lb.bind('<Double-Button-1>', lambda e, k=kind: self.play(k))
+            l.lb.bind('<ButtonPress-1>', self._press, add='+')
+            l.lb.bind('<B1-Motion>', lambda e, k=kind: self._motion(e, k))
+            l.lb.bind('<ButtonRelease-1>', self._release, add='+')
+        self.browse.pack(fill='both', expand=True)
+        btns = tk.Frame(self, bg=PANEL_BG)
+        btns.pack(side='bottom', fill='x', padx=6, pady=(0, 6))
+        self.details = tk.Text(self, height=9, bg='#0b0c0f', fg=LCD_FG,
+                               font=(FONT, 10), relief='flat', wrap='word',
+                               highlightthickness=0)
+        self.details.pack(side='bottom', fill='x', padx=6, pady=4)
+        self.wave = tk.Canvas(self, height=40, bg=LCD_BG, highlightthickness=0)
+        self.wave.pack(side='bottom', fill='x', padx=6, pady=(4, 0))
+        self.stack.pack_forget()
+        self.stack.pack(fill='both', expand=True, padx=6)
+        self.details.tag_configure('h', foreground=LCD_CYAN,
+                                   font=(FONT, 10, 'bold'))
+        self.details.tag_configure('dim', foreground=LCD_DIM)
+        self.details.tag_configure('warn', foreground=WARN)
+        PanelButton(btns, 'Play', lambda: self.play(), w=70, h=24, led=False,
+                    font=(FONT, 9, 'bold')).pack(side='left')
+        tk.Label(btns, text='click = go to it · drag onto a pad or block',
+                 bg=PANEL_BG, fg='#4a505c', font=(FONT, 8)).pack(side='left',
+                                                                padx=6)
+        self.fill()
+
+    # ---- content -------------------------------------------------------
+    def set_tab(self, i):
+        self.tab = i
+        self.browse.pack_forget()
+        self.filebox.pack_forget()
+        (self.filebox if i == 1 else self.browse).pack(fill='both',
+                                                       expand=True)
+
+    def usage(self):
+        return self.app.usage()
+
+    def hot(self):
+        """INSTs and samples of the current kit (listed first)."""
+        b, app = self.app.bank, self.app
+        insts, samples = set(), set()
+        if b is None or not b.is_loaded('kit'):
+            return insts, samples
+        kb = b.buf['kit']
+        o = F.record_offset('kit', app.kit_idx) + 640
+        for p in range(15):
+            num = F.get_field(kb, o + 16 * p, 'u16')
+            if F.INST_USER_BASE <= num <= F.INST_USER_END:
+                insts.add(num - F.INST_USER_BASE)
+        u = self.usage()
+        for si, users in u.sample_users.items():
+            if any(x[0] in insts for x in users):
+                samples.add(si)
+        return insts, samples
+
+    def fill(self):
+        b = self.app.bank
+        q = self.q.get().strip().lower()
+
+        def match(items):
+            return [(r, l) for r, l in items if not q or q in l.lower()]
+        if b is None:
+            for l in self.lists.values():
+                l.set_items([])
+            return
+        hot_i, hot_s = self.hot()
+        if b.is_loaded('kit'):
+            kits = [(k, 'U%03d  %s' % (k + 1, F.read_name(b.buf['kit'], 'kit',
+                                                          k)))
+                    for k in b.valid_indices('kit')]
+            self.kits.set_items(match(kits))
+        if b.is_loaded('instrument'):
+            ids = b.valid_indices('instrument')
+            if self.unused.get():
+                ids = self.usage().unused_insts(b)
+            ids = sorted(ids, key=lambda i: (i not in hot_i, i))
+            self.insts.set_items(match([(i, 'U%04d  %s' % (
+                i, F.read_name(b.buf['instrument'], 'instrument', i)))
+                for i in ids]), hot_i)
+        if b.is_loaded('sample'):
+            ids = b.valid_indices('sample')
+            if self.unused.get():
+                ids = self.usage().unused_samples()
+            ids = sorted(ids, key=lambda i: (i not in hot_s, i))
+            self.samples.set_items(match([(si, '%04d  %s' % (
+                si, F.read_name(b.buf['sample'], 'sample', si)))
+                for si in ids]), hot_s)
+        self.filelist.set_items(match([(p, os.path.relpath(p, self.files_dir))
+                                       for p in self.files]))
+        n_i = len(self.insts.items)
+        self.kits.title.configure(text='KITS  (%d)' % len(self.kits.items))
+        self.insts.title.configure(text='INSTS  (%d%s)' % (
+            n_i, ', ● = in this kit' if hot_i else ''))
+        self.samples.title.configure(text='SAMPLES  (%d)'
+                                     % len(self.samples.items))
+        self.sync()
+
+    def refresh(self):
+        self.fill()
+
+    def sync(self):
+        """Select what the editor is showing."""
+        app = self.app
+        self.kits.show(app.kit_idx)
+        self.insts.show(app.inst_idx)
+        si = app.sample_idx
+        if app.mode != 'sample' and app.inst_idx is not None and \
+                app.bank is not None and app.bank.is_loaded('instrument') \
+                and app.bank.is_loaded('sample'):
+            o = F.record_offset('instrument', app.inst_idx)
+            base = F.OSC1_BASE if app.osc == 0 else F.OSC2_BASE
+            sn = F.get_field(app.bank.buf['instrument'],
+                             o + base + 84 + 16 * app.block, 'u16')
+            if sn >= F.SAMPLE_USER_BASE:
+                si = sn - F.SAMPLE_USER_BASE
+        self.samples.show(si)
+        if self.last is None and app.bank is not None:
+            num = app.pad_inst_number(app.pad_idx)
+            if Bank.inst_kind(num) == 'user':
+                self.show_details('inst', num - F.INST_USER_BASE)
+            else:
+                self.show_details('inst', None)
+        elif self.last is not None:
+            self.show_details(*self.last)
+
+    def selected(self, kind=None):
+        kind = kind or (self.last[0] if self.last else 'inst')
+        return self.lists[kind].selected()
+
+    def pick_folder(self):
+        d = filedialog.askdirectory(title='Folder of WAVs to browse',
+                                    parent=self.app)
+        if d:
+            self.set_folder(d)
+
+    def set_folder(self, d):
+        self.files_dir = d
+        out = []
+        for root, dirs, files in os.walk(d):
+            dirs[:] = sorted(x for x in dirs if not x.startswith('.'))
+            for f in sorted(files, key=MI._natural):
+                if MI.is_wav(f) and not f.startswith('._'):
+                    out.append(os.path.join(root, f))
+            if len(out) > 5000:
+                break
+        self.files = out
+        self.folder_lab.configure(text='%s  (%d WAVs)' % (
+            os.path.basename(d.rstrip('/\\')), len(out)))
+        self.fill()
+
+    # ---- clicking goes to the item -----------------------------------
+    def picked(self, kind):
+        raw = self.lists[kind].selected()
+        if raw is None:
+            return
+        app = self.app
+        self.last = (kind, raw)
+        if kind == 'kit':
+            app.mode = 'kit'
+            app.page_idx['kit'] = 0
+            app.set_kit(raw)                  # re-renders, re-sorts lists
+        elif kind == 'inst':
+            app.set_inst(raw)
+            app.mode = 'inst'
+            app.page_idx['inst'] = 0
+            app.render_lcd()
+        elif kind == 'sample':
+            app.sample_idx = raw
+            app.mode = 'sample'
+            app.page_idx['sample'] = 1
+            app.render_lcd()
+        else:
+            self.show_details(kind, raw)
+
+    # ---- details -------------------------------------------------------
+    def _text(self, parts):
+        t = self.details
+        t.configure(state='normal')
+        t.delete('1.0', 'end')
+        for text, tag in parts:
+            t.insert('end', text, tag)
+        t.configure(state='disabled')
+
+    def _wave(self, path):
+        g = self.wave
+        g.delete('all')
+        w = max(10, g.winfo_width() if g.winfo_width() > 10 else LIB_W - 12)
+        res = wav_peaks(path, w) if path and os.path.exists(path) else None
+        if not res or not res[0]:
+            return
+        pk = res[0]
+        top = max(max(abs(lo), abs(hi)) for lo, hi in pk) or 1.0
+        mid = 20
+        for x, (lo, hi) in enumerate(pk):
+            g.create_line(x, mid - 18 * hi / top, x, mid - 18 * lo / top + 1,
+                          fill=LCD_CYAN)
+
+    def show_details(self, kind, raw):
+        b = self.app.bank
+        self.wave.delete('all')
+        if raw is None or b is None:
+            self._text([('Pick an item to see its details and where it is '
+                         'used.', 'dim')])
+            return
+        try:
+            out = getattr(self, '_details_' + kind)(raw)
+        except Exception as e:                    # stale index after edits
+            out = [('%s' % e, 'dim')]
+        self._text(out)
+
+    def _details_sample(self, si):
+        b, u = self.app.bank, self.usage()
+        buf = b.buf['sample']
+        o = F.record_offset('sample', si)
+        path = b.wav_path_for_sample(si)
+        self._wave(path)
+        bpm = F.get_field(buf, o + 40, 'u16')
+        out = [('%s\n' % F.read_name(buf, 'sample', si), 'h'),
+               ('Sample %04d   WAV %s\n' % (si, os.path.basename(path) or
+                                            '(missing)'), None)]
+        info = MI.wav_info(path) if path else None
+        if info:
+            frames, rate, ch, width = info
+            out.append(('%.2f s   %d Hz  %d ch  %d-bit\n' % (
+                frames / float(rate or 1), rate, ch, 8 * width), 'dim'))
+        out.append(('Category %s   BPM %s\n' % (
+            b.category_name('samplecategory', buf[o + 42]),
+            '%.2f' % (bpm / 100.0) if bpm and bpm != 0xFFFF else '-'), 'dim'))
+        users = u.sample_users.get(si, [])
+        out.append(('\nUsed by %d INST block(s)\n' % len(users), 'h'))
+        if not users:
+            out.append(('Not used by any INST: it only takes up memory.\n',
+                        'warn'))
+        ib = b.buf['instrument']
+        for ii, osc, layer, letter in users[:12]:
+            out.append(('  U%04d %s  OSC%d layer %d block %s\n' % (
+                ii, F.read_name(ib, 'instrument', ii), osc, layer, letter),
+                None))
+        if len(users) > 12:
+            out.append(('  ... %d more\n' % (len(users) - 12), 'dim'))
+        kits = u.kits_for_sample(si)
+        if kits:
+            out.append(('On pads: ', 'h'))
+            out.append((', '.join('U%03d %s' % (k + 1, PAD_NAMES[p])
+                                  for k, p, _i in kits[:14]) + '\n', None))
+        return out
+
+    def _details_inst(self, ii):
+        b, u = self.app.bank, self.usage()
+        ib = b.buf['instrument']
+        o = F.record_offset('instrument', ii)
+        out = [('%s\n' % F.read_name(ib, 'instrument', ii), 'h'),
+               ('U%04d   Level %d   Category %s\n' % (
+                   ii, ib[o + 24], b.category_name('instcategory', ib[o + 28])),
+                'dim')]
+        oscs = [(1, F.OSC1_BASE)] + ([(2, F.OSC2_BASE)] if ib[o + 27] else [])
+        first = None
+        for osc, base in oscs:
+            rows = [r for r in F.osc_block_layout(ib, o, base)
+                    if r['velocity_bottom']]
+            out.append(('OSC%d: %d layer(s)%s\n' % (
+                osc, len(rows), ', Repeat' if ib[o + base + 1] == 2 else ''),
+                None))
+            for r in rows[:8]:
+                names = []
+                for _c, letter, _bi, sn in r['cells']:
+                    names.append('%s %s' % (letter, b.sample_label(sn) or '-'))
+                    if first is None and sn >= F.SAMPLE_USER_BASE:
+                        first = sn - F.SAMPLE_USER_BASE
+                out.append(('  vel %3d+  %s\n' % (r['velocity_bottom'],
+                                                  ', '.join(names)), 'dim'))
+        if first is not None:
+            self._wave(b.wav_path_for_sample(first))
+        users = u.inst_users.get(F.INST_USER_BASE + ii, [])
+        out.append(('\nOn %d pad(s)\n' % len(users), 'h'))
+        if not users:
+            out.append(('Not on any kit pad.\n', 'warn'))
+        kb = b.buf['kit']
+        for k, p in users[:14]:
+            out.append(('  U%03d %s  %s\n' % (k + 1, F.read_name(kb, 'kit', k),
+                                              PAD_LONG[p]), None))
+        return out
+
+    def _details_kit(self, k):
+        b = self.app.bank
+        kb = b.buf['kit']
+        o = F.record_offset('kit', k) + 640
+        out = [('%s\n' % F.read_name(kb, 'kit', k), 'h'),
+               ('User KIT %d\n\n' % (k + 1), 'dim')]
+        for p in range(15):
+            num = F.get_field(kb, o + 16 * p, 'u16')
+            mode = kb[o + 16 * p + 9]
+            out.append(('%-6s %s%s\n' % (PAD_NAMES[p], b.inst_label(num),
+                                         '  (Excl%d)' % mode
+                                         if mode in (1, 2) else ''),
+                        'dim' if num == 0 else None))
+        return out
+
+    def _details_file(self, path):
+        self._wave(path)
+        info = MI.wav_info(path)
+        out = [('%s\n' % os.path.basename(path), 'h'),
+               ('%s\n' % os.path.dirname(path), 'dim')]
+        if info:
+            frames, rate, ch, width = info
+            out.append(('%.2f s   %d Hz  %d ch  %d-bit\n' % (
+                frames / float(rate or 1), rate, ch, 8 * width), None))
+            if (rate, ch, width) != (48000, 2, 3):
+                out.append(('The MPS-10\'s own samples are 48 kHz / stereo '
+                            '/ 24-bit.\n', 'warn'))
+        out.append(('\nDrag onto a pad to make an INST of it, or onto a '
+                    'block on the LAYOUT page to use it there.\n', 'dim'))
+        return out
+
+    # ---- actions -------------------------------------------------------
+    def play(self, kind=None):
+        app = self.app
+        if kind is None:
+            kind = self.last[0] if self.last else None
+        if kind is None or app.bank is None:
+            return
+        raw = self.lists[kind].selected()
+        path = None
+        if kind == 'sample' and raw is not None:
+            path = app.bank.wav_path_for_sample(raw)
+        elif kind == 'file':
+            path = raw
+        elif kind == 'inst' and raw is not None:
+            vs = A.voices(app.bank, F.INST_USER_BASE + raw, 100)
+            path = vs[0][0] if vs else None
+        if not app.player.available:
+            app.flash('No audio player found.')
+        elif path:
+            app.player.play(path, app.prefs['volume'] / 100.0, pad='lib')
+            app._update_stop_led()
+            app._schedule_poll()
+
+    # ---- drag and drop -------------------------------------------------
+    def _press(self, e):
+        lb = e.widget
+        kind = next((k for k, l in self.lists.items() if l.lb is lb), None)
+        raw = lab = None
+        if kind is not None:
+            n = lb.nearest(e.y)
+            items = self.lists[kind].items
+            if 0 <= n < len(items):
+                raw, lab = items[n]
+        self._drag = {'x': e.x_root, 'y': e.y_root, 'win': None,
+                      'kind': kind, 'raw': raw, 'lab': lab}
+
+    def _motion(self, e, kind=None):
+        d = self._drag
+        if d is None or d['raw'] is None:
+            return
+        if d['win'] is None:
+            if abs(e.x_root - d['x']) + abs(e.y_root - d['y']) < 8:
+                return
+            w = tk.Toplevel(self)
+            w.overrideredirect(True)
+            try:
+                w.attributes('-topmost', True)
+            except tk.TclError:
+                pass
+            tk.Label(w, text=(d['lab'] or '')[:40], bg='#123d22',
+                     fg=LCD_CURSOR, font=F_LCD_S, padx=6, pady=2).pack()
+            d['win'] = w
+        d['win'].geometry('+%d+%d' % (e.x_root + 12, e.y_root + 8))
+
+    def _release(self, e):
+        d, self._drag = self._drag, None
+        if not d or d['win'] is None:
+            return
+        d['win'].destroy()
+        self.app.drop_item(d['kind'], d['raw'], e.x_root, e.y_root)
+
+
+class InspectorPanel(tk.Frame):
+    """Right panel: the selected pad, its INST's velocity curve and block
+    layout, and the kit's effects, all at once (no EDIT/EXIT paging). The
+    sections are the LCD pages themselves, so editing works the same."""
+
+    SECTIONS = (('PAD', 'PadEditPage'), ('VELOCITY', 'VelocityPage'),
+                ('LAYOUT', 'BlockLayoutPage'))
+
+    def __init__(self, app):
+        super().__init__(app.main, bg=PANEL_BG, width=INSP_W)
+        self.app = app
+        self.pack_propagate(False)
+        self.pages = []
+        self.head = tk.Label(self, text='', bg=PANEL_BG, fg=LCD_FG,
+                             font=F_LCD_B, anchor='w', justify='left')
+        self.head.pack(fill='x', padx=8, pady=(6, 2))
+        wrap = tk.Frame(self, bg=PANEL_BG)
+        wrap.pack(fill='both', expand=True)
+        self.canvas = tk.Canvas(wrap, bg=PANEL_BG, highlightthickness=0)
+        sb = tk.Scrollbar(wrap, command=self.canvas.yview, width=8)
+        self.canvas.configure(yscrollcommand=sb.set)
+        sb.pack(side='right', fill='y')
+        self.canvas.pack(side='left', fill='both', expand=True)
+        self.inner = tk.Frame(self.canvas, bg=PANEL_BG)
+        self.canvas.create_window(0, 0, window=self.inner, anchor='nw')
+        self.inner.bind('<Configure>', lambda e: self.canvas.configure(
+            scrollregion=self.canvas.bbox('all')))
+
+    def rebuild(self):
+        app = self.app
+        for w in self.inner.winfo_children():
+            w.destroy()
+        self.pages = []
+        if app.bank is None or not app.bank.is_loaded('kit'):
+            self.head.configure(text='')
+            return
+        num = app.pad_inst_number(app.pad_idx)
+        self.head.configure(text='U%03d %s  ·  %s\n%s' % (
+            app.kit_idx + 1, F.read_name(app.bank.buf['kit'], 'kit',
+                                         app.kit_idx),
+            PAD_LONG[app.pad_idx], app.bank.inst_label(num)))
+        user = Bank.inst_kind(num) == 'user' and \
+            app.inst_idx == num - F.INST_USER_BASE
+        for title, cls_name in self.SECTIONS:
+            cls = globals()[cls_name]
+            if cls_name != 'PadEditPage' and not user:
+                continue
+            page = cls(app)
+            box = tk.Frame(self.inner, bg=LCD_BG, highlightthickness=1,
+                           highlightbackground='#2a2d33')
+            box.pack(fill='x', padx=6, pady=4)
+            hdr = tk.Frame(box, bg=LCD_BG, height=24)
+            hdr.pack(fill='x')
+            hdr.pack_propagate(False)
+            tk.Label(hdr, text=title, bg=LCD_BG, fg=LCD_CYAN,
+                     font=F_LCD_B).pack(side='left', padx=6)
+            if cls_name != 'PadEditPage':
+                page.header_extra(hdr)
+            body = tk.Frame(box, bg=LCD_BG)
+            body.pack(fill='x')
+            page.render(body)
+            if page.plist is not None and cls_name == 'PadEditPage':
+                page.plist.configure(height=8 * ParamList.ROW_H)
+            self.pages.append(page)
+        if not user:
+            msg = {'off': 'This pad has no INST. Drag one here from the '
+                          'library.',
+                   'preset': 'Preset INSTs live inside the MPS-10 and '
+                             'cannot be edited.',
+                   'expansion': 'Expansion INSTs are not part of the bank.'}\
+                .get(Bank.inst_kind(num), '')
+            tk.Label(self.inner, text=msg, bg=PANEL_BG, fg=LCD_DIM,
+                     font=F_LCD_S, wraplength=INSP_W - 30,
+                     justify='left').pack(fill='x', padx=10, pady=6)
+        self._fx_summary()
+
+    def _fx_summary(self):
+        app = self.app
+        kb = app.bank.buf['kit']
+        o = F.record_offset('kit', app.kit_idx)
+        box = tk.Frame(self.inner, bg=LCD_BG, highlightthickness=1,
+                       highlightbackground='#2a2d33')
+        box.pack(fill='x', padx=6, pady=4)
+        tk.Label(box, text='EFFECTS', bg=LCD_BG, fg=LCD_CYAN,
+                 font=F_LCD_B).pack(anchor='w', padx=6)
+        assign = dict(F.EQ_DEST).get(kb[o + 640 + 16 * app.pad_idx + 8], '?')
+        lines = ['This pad goes to: %s' % assign]
+        for tag, eb in (('IFX1', 260), ('IFX2', 336), ('MFX', 412)):
+            on = kb[o + eb]
+            lines.append('%-5s %s%s' % (tag, fx_name(kb[o + eb + 3]),
+                                        '' if on else '  (off)'))
+        tk.Label(box, text='\n'.join(lines), bg=LCD_BG, fg=LCD_FG,
+                 font=F_LCD_S, justify='left').pack(anchor='w', padx=8)
+        link = tk.Label(box, text='Edit effects on the LCD (IFX / MFX pages)',
+                        bg=LCD_BG, fg=LCD_CYAN, font=F_LCD_S, cursor='hand2')
+        link.pack(anchor='w', padx=8, pady=(2, 6))
+        link.bind('<Button-1>', lambda e: (setattr(app, 'mode', 'kit'),
+                                           app.goto_page(7)))
+
+    def refresh(self):
+        for p in self.pages:
+            try:
+                p.refresh()
+            except tk.TclError:
+                pass
+
+
 # ------------------------------------------------------------ App ----------
 class App(tk.Tk):
     LCD_W, LCD_H = 494, 360
@@ -2356,9 +2971,15 @@ class App(tk.Tk):
         self.player = A.Player()
         self.rr_counter = {}
         self._poll_job = None
+        self._usage = None
+        self._block_grids = []
+        self.library = self.inspector = None
         self._build_menu()
         self._build_toolbar()
+        self.main = tk.Frame(self, bg=BODY)
+        self.main.pack(fill='both', expand=True)
         self._build_unit()
+        self._build_side_panels()
         tk.Label(self, textvariable=self.status_var, anchor='w', bg='#0c0c0d',
                  fg='#b8b8be', font=(FONT, 10), padx=8).pack(fill='x',
                                                             side='bottom')
@@ -2455,6 +3076,16 @@ class App(tk.Tk):
         sm.add_command(label='Audio player: %s' % self.player.describe(),
                        state='disabled')
         mb.add_cascade(label='Settings', menu=sm)
+        vw = tk.Menu(mb, tearoff=0)
+        self.v_lib = tk.BooleanVar(value=True)
+        self.v_insp = tk.BooleanVar(value=True)
+        vw.add_checkbutton(label='Library panel (samples, INSTs, kits, files)',
+                           variable=self.v_lib,
+                           command=lambda: self.toggle_panel('library'))
+        vw.add_checkbutton(label='Inspector panel (pad, velocity, layout, FX)',
+                           variable=self.v_insp,
+                           command=lambda: self.toggle_panel('inspector'))
+        mb.add_cascade(label='View', menu=vw)
         self.config(menu=mb)
         self.menubar = mb
         self.bind('<%s-o>' % mod, lambda e: self.browse())
@@ -2462,8 +3093,136 @@ class App(tk.Tk):
         if mod == 'Command':
             self.bind('<Command-s>', lambda e: self.save())
 
+    def _build_side_panels(self):
+        self.library = LibraryPanel(self)
+        self.inspector = InspectorPanel(self)
+        sw = self.winfo_screenwidth()
+        lib = self.prefs.get('show_library')
+        ins = self.prefs.get('show_inspector')
+        if lib is None:
+            lib = sw >= WIN_W + LIB_W
+        if ins is None:
+            ins = sw >= WIN_W + LIB_W + INSP_W
+        self.v_lib.set(bool(lib))
+        self.v_insp.set(bool(ins))
+        self.layout_panels()
+
+    def layout_panels(self):
+        for w in (self.library, self.inspector, self.unit):
+            w.pack_forget()
+        width = WIN_W
+        if self.v_lib.get():
+            self.library.pack(side='left', fill='y')
+            width += LIB_W
+        self.unit.pack(side='left', fill='y')
+        if self.v_insp.get():
+            self.inspector.pack(side='left', fill='y')
+            width += INSP_W
+        self.minsize(width, WIN_H)
+        self.geometry('%dx%d' % (width, WIN_H))
+
+    def toggle_panel(self, which):
+        var = self.v_lib if which == 'library' else self.v_insp
+        self.set_pref('show_' + which, bool(var.get()))
+        self.layout_panels()
+        if which == 'inspector' and var.get():
+            self.inspector.rebuild()
+
+    def usage(self):
+        if self._usage is None and self.bank is not None:
+            self._usage = UG.Usage(self.bank)
+        return self._usage
+
+    def drop_item(self, kind, raw, x, y):
+        """Something dragged from the library was dropped at screen x, y:
+        onto a pad (assign / make an INST) or a LAYOUT block (use the
+        sample there)."""
+        if self.bank is None:
+            return
+        w = self.winfo_containing(x, y)
+        for grid, page in self._block_grids:
+            try:
+                if w is grid and kind in ('sample', 'file'):
+                    ev = type('E', (), {'x': x - grid.winfo_rootx(),
+                                        'y': y - grid.winfo_rooty()})
+                    rc = page._cell(ev)
+                    if rc is not None:
+                        return self._drop_on_block(page, rc, kind, raw)
+            except tk.TclError:
+                continue
+        if w is self.unit:
+            cx, cy = x - self.unit.winfo_rootx(), y - self.unit.winfo_rooty()
+            for p, (x0, y0, x1, y1) in self.rects.items():
+                if x0 <= cx <= x1 and y0 <= cy <= y1:
+                    return self._drop_on_pad(p, kind, raw)
+        self.flash('Drop it on a pad, or on a block on the LAYOUT page.')
+
+    def _sample_number(self, kind, raw):
+        if kind == 'sample':
+            return F.SAMPLE_USER_BASE + raw
+        return MI.add_sample(self.bank, raw, 0x80, None, [])
+
+    def _drop_on_pad(self, p, kind, raw):
+        b = self.bank
+        if kind == 'kit':
+            self.set_kit(raw)
+            return None
+        try:
+            if kind == 'inst':
+                ii = raw
+            else:
+                num = self._sample_number(kind, raw)
+                name = F.read_name(b.buf['sample'], 'sample',
+                                   num - F.SAMPLE_USER_BASE)
+                ii = self._inst_from_sample(name, num)
+        except (ValueError, OSError) as e:
+            messagebox.showerror('Drop', str(e), parent=self)
+            return None
+        o = F.record_offset('kit', self.kit_idx) + 640 + 16 * p
+        F.set_field(b.buf['kit'], o, 'u16', F.INST_USER_BASE + ii)
+        b.mark_dirty('kit')
+        self.pad_idx = p
+        self.set_inst(ii)
+        self.flash('%s now plays %s' % (PAD_LONG[p], F.read_name(
+            b.buf['instrument'], 'instrument', ii)))
+        self.after_param_change(None, rebuild=True)
+        return ii
+
+    def _inst_from_sample(self, name, num):
+        buf = self.bank.buf['instrument']
+        idx = F.find_free_slot(buf, 'instrument')
+        if idx is None:
+            raise ValueError('No free INST slots left.')
+        F.create_instrument_record(buf, idx, MI.short_name(name))
+        o = F.record_offset('instrument', idx)
+        F.set_field(buf, o + F.OSC1_BASE + 84, 'u16', num)
+        self.bank.mark_dirty('instrument')
+        return idx
+
+    def _drop_on_block(self, page, rc, kind, raw):
+        r, c = rc
+        cells = page.layout()[r]['cells']
+        if c >= len(cells):
+            self.flash('Drop it on a block (a lit cell).')
+            return None
+        try:
+            num = self._sample_number(kind, raw)
+        except (ValueError, OSError) as e:
+            messagebox.showerror('Drop', str(e), parent=self)
+            return None
+        blk = cells[c][2]
+        buf = self.bank.buf['instrument']
+        b = F.record_offset('instrument', self.inst_idx) + page.osc_base()
+        F.set_field(buf, b + 84 + 16 * blk, 'u16', num)
+        self.bank.mark_dirty('instrument')
+        self.layer, self.block = r, blk
+        self.flash('Block %s now plays %s' % ('ABCDEFGH'[blk],
+                                              self.bank.sample_label(num)))
+        self.after_param_change(None, rebuild=True)
+        return blk
+
     def _build_unit(self):
-        c = tk.Canvas(self, width=WIN_W, height=UNIT_H, bg=BODY,
+        c = tk.Canvas(self.main, width=WIN_W, height=UNIT_H, bg=BODY,
                       highlightthickness=0)
         c.pack(fill='both', expand=True)
         self.unit = c
@@ -2789,10 +3548,9 @@ class App(tk.Tk):
             return
         vel = self.click_velocity(p, event)
         self.pad_idx = p
+        self._follow_pad()
         if self.mode == 'kit':
             self.page_idx['kit'] = 2                      # PAD EDIT
-        elif self.mode == 'inst':
-            self._follow_pad()
         self.redraw_pads()
         self.render_lcd()
         self.play_pad(p, vel)
@@ -2929,6 +3687,12 @@ class App(tk.Tk):
                 self.stop_led, fill=LED_RED if self.player.playing else LED_OFF)
 
     def destroy(self):
+        if getattr(self, '_flash_job', None):
+            try:
+                self.after_cancel(self._flash_job)
+            except tk.TclError:
+                pass
+            self._flash_job = None
         if getattr(self, '_poll_job', None):
             try:
                 self.after_cancel(self._poll_job)
@@ -3205,8 +3969,12 @@ class App(tk.Tk):
             self.redraw_pads()
         if rebuild or (p is not None and p.rebuild):
             self.render_lcd()
-        elif self.page:
-            self.page.refresh()
+        else:
+            if self.page:
+                self.page.refresh()
+            if self.inspector is not None and self.v_insp.get():
+                self.inspector.refresh()
+            self._usage = None
 
     # ---- LCD -----------------------------------------------------------
     def render_lcd(self):
@@ -3235,8 +4003,18 @@ class App(tk.Tk):
         foot.pack(side='bottom', fill='x')
         body = tk.Frame(self.lcd, bg=LCD_BG)
         body.pack(fill='both', expand=True)
+        self._block_grids = [g for g in self._block_grids
+                             if g[0].winfo_exists()]
         self.page.render(body)
         self._draw_tabs(foot, pages, idx)
+        self._side_rebuild()
+
+    def _side_rebuild(self):
+        self._usage = None
+        if self.inspector is not None and self.v_insp.get():
+            self.inspector.rebuild()
+        if self.library is not None and self.v_lib.get():
+            self.library.refresh()
 
     def _draw_tabs(self, foot, pages, idx):
         foot.create_text(10, 12, text='↻', fill=LCD_CURSOR,

@@ -209,6 +209,36 @@ played because their sounds live inside the MPS-10.
 - **File** menu: open, write (Ctrl/Cmd-S), save copy, revert, backup, the
   WAV imports and the classic editor.
 
+### Side panels: library and inspector
+
+![Library and inspector panels](docs/side_panels.png)
+
+**Library (left).** The BROWSE tab shows kits, INSTs and samples, each in
+its own list. Click one to go to it: a kit opens on the KIT page, an INST on
+the INST page, a sample on SAMPLE EDIT. Whatever the editor shows is selected
+in the lists (clicking a pad selects its INST and that INST's sample). The
+current kit's INSTs and samples are listed first, marked ●. Below the lists,
+the details say where the item is used: which INST blocks play a sample and
+which kit pads those INSTs are on, or which pads play an INST. Tick
+**unused** to list only INSTs on no pad and samples no INST plays (they only
+take up memory). The search box filters all lists. The FILES tab browses a
+folder of WAVs on your computer.
+
+Drag from any list:
+- an INST onto a pad: the pad plays it;
+- a sample, or a WAV from FILES, onto a pad: a new INST is made from it and
+  put on the pad (a WAV is imported first);
+- a sample or WAV onto a block on the LAYOUT page (on the LCD or in the
+  inspector): that block plays it.
+
+**Inspector (right).** The selected pad's PAD EDIT values, its INST's
+VELOCITY curve and Block LAYOUT, and the kit's effects, all at once with no
+EDIT/EXIT paging. They are the same pages as on the LCD, so dragging and
+editing work the same.
+
+**View** menu: show or hide either panel (remembered). On a screen narrower
+than about 2080 pixels the inspector starts hidden.
+
 ### Building INSTs and kits from WAV files
 
 **New INST from WAVs…** (INST page, SAMPLE page) — pick 1-16 WAVs. A preview
