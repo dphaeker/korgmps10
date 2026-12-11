@@ -34,7 +34,8 @@ directly on the `.dat` files of an "All User Data" export
 
 ## Quick start
 
-Only the Python standard library is needed (Tkinter included).
+New to this? Follow the [step-by-step guide](#step-by-step-from-the-mps-10-to-your-computer-and-back)
+below instead. Only the Python standard library is needed (Tkinter included).
 
 ```bash
 cp settings.example.json settings.json   # then set korgmps10_dir in it
@@ -44,6 +45,120 @@ python3 mps10_gui.py /path/to/bank       # or a specific ALL_DATA2/<name> folder
 
 See [`mps10_gui_guide.md`](mps10_gui_guide.md) for how to drive it, and
 [`korgmps10.md`](korgmps10.md) for the file format notes.
+
+## Step-by-step: from the MPS-10 to your computer and back
+
+This walks through the whole trip in plain steps. You need a USB flash drive
+and a Mac or Windows computer. Set aside half an hour the first time.
+
+> **Read this first.** Importing on the MPS-10 *replaces all* the kits,
+> INSTs and samples on the device. Step 2 makes a full copy of what's on
+> your MPS-10 now, so you can always put it back. Never skip it, and keep
+> that copy somewhere safe.
+
+### 1. One-time setup on your computer
+
+1. **Install Python.** Go to [python.org/downloads](https://www.python.org/downloads/)
+   and click the big yellow Download button. Open the file you downloaded
+   and click through the installer.
+   - On **Windows**, tick **"Add python.exe to PATH"** on the first screen
+     before clicking Install.
+2. **Download this editor.** At the top of this page click the green
+   **Code** button, then **Download ZIP**. Open the ZIP file (double-click
+   it). You get a folder called `korgmps10-main`. Move it somewhere easy to
+   find, like your Documents folder.
+3. **Open a terminal in that folder.**
+   - **Mac:** open the Terminal app (press Cmd+Space, type *Terminal*, press
+     Return). Type `cd ` (with a space after it), drag the `korgmps10-main`
+     folder onto the Terminal window, and press Return.
+   - **Windows:** open the `korgmps10-main` folder in File Explorer, click
+     the address bar at the top, type `cmd` and press Enter.
+4. **Start the editor** by typing this and pressing Return / Enter:
+   - Mac: `python3 mps10_gui.py`
+   - Windows: `py mps10_gui.py`
+
+   A window that looks like the MPS-10 opens. You can close it for now.
+   Next time, just repeat steps 3 and 4.
+
+### 2. Copy your MPS-10's data onto the USB drive (export)
+
+1. **Prepare the drive (first time only).** Plug the USB flash drive into
+   the **TO MEMORY DRIVE** port on the back of the MPS-10. Press
+   **UTILITY**, go to **System > USB Memory Format**, press **ENTER**, and
+   press **ENTER** again to confirm.
+   This erases everything on the drive, so use an empty one or copy its
+   files off first.
+2. Press **UTILITY** and go to **Data Management > Import & Export > All
+   User Data**.
+3. Turn the **METRONOME** knob to switch to the **Export** page.
+4. Move the cursor to **Name**, press **ENTER**, and give the export a
+   name, for example `MYKITS`.
+5. Move the cursor to **Execute** and press **ENTER**, then **ENTER**
+   again to confirm. Wait until it finishes. This can take a few minutes if
+   you have lots of samples.
+
+### 3. Copy it from the drive to your computer
+
+1. Unplug the drive from the MPS-10 and plug it into your computer.
+2. Open the drive. Inside you'll find `MPS_10` > `ALL_DATA2` > `MYKITS`
+   (the name you chose).
+3. Copy the whole `MYKITS` folder onto your computer, for example into
+   Documents. Then make **a second copy** and name it something like
+   `MYKITS original`. Don't edit the original copy. It's your safety net.
+
+### 4. Edit on the computer
+
+1. Start the editor (step 1.3 and 1.4).
+2. Choose **File > Open bank...** and pick your copied `MYKITS` folder (the
+   one that has `user_kit.dat` inside).
+3. Make your changes:
+   - Click a pad to hear it. Click kits, INSTs and samples in the list on
+     the left to jump to them.
+   - **File > New INST from WAVs...** builds an instrument from your own
+     WAV files. **File > Import WAV folder...** turns a whole folder of
+     drums into instruments and kits. **File > Import drum preset...**
+     reads an Ableton drum rack (.adg) file.
+   - Right-click something in the left-hand lists to delete it.
+4. Press **WRITE** (or Ctrl+S / Cmd+S) to save. The editor makes a backup
+   first every time.
+
+### 5. Put the edited data on the USB drive
+
+1. Plug the USB drive into your computer.
+2. Choose **File > Save to USB flash drive...**, pick the drive, and give
+   it a name, for example `MYKITS2`. Use a new name, so the export from
+   step 2 stays on the drive too.
+3. **Eject the drive before you unplug it.** On a Mac, click the eject
+   arrow next to the drive in Finder. On Windows, right-click the drive in
+   File Explorer and choose **Eject**. Pulling it out without ejecting can
+   leave half-written files.
+
+### 6. Load it on the MPS-10 (import)
+
+1. Plug the drive into the MPS-10's **TO MEMORY DRIVE** port.
+2. Press **UTILITY** and go to **Data Management > Import & Export > All
+   User Data**. Stay on the **Import** page.
+3. Move the cursor to **Folder**, press **ENTER**, turn the **VALUE** knob
+   to pick `MYKITS2`, and press **ENTER**.
+4. Move the cursor to **Execute**, press **ENTER**, then **ENTER** again to
+   confirm. **Don't press EXIT or switch off while it runs.** Cancelling
+   halfway resets the MPS-10 to factory settings.
+5. Play your kits.
+
+### If something goes wrong
+
+- **"Import Error" or the kits look wrong:** import your original export
+  (`MYKITS` from step 2) the same way as in step 6. That puts everything
+  back the way it was.
+- **The drive doesn't show up on the MPS-10:** format it on the MPS-10
+  (step 2.1). Some drives don't work with the MPS-10, so try another one.
+- **`python3` or `py` is "not found":** Python isn't installed yet, or on
+  Windows "Add python.exe to PATH" wasn't ticked. Run the installer again.
+- **Undo an edit on the computer:** **File > Revert unsaved edits** throws away unsaved
+  changes. Every save and every time a bank is opened, a backup goes into
+  the bank's `_mps10_backups` folder.
+- More detail on every screen of the editor is in
+  [`mps10_gui_guide.md`](mps10_gui_guide.md).
 
 ## Repository layout
 
