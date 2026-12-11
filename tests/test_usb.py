@@ -123,6 +123,25 @@ class TestUsb(UsbCase):
         self.assertEqual(data[o + F.SAMPLE_BYTE48], 100)
         self.assertTrue(F.verify_checksum(data))
 
+    def test_export_fixes_bpm_and_loop(self):
+        sb = self.bank.buf['sample']
+        o = F.record_offset('sample', 2)
+        F.set_field(sb, o + 32, 'u32', 999)      # loop point with Loop Off
+        F.set_field(sb, o + 38, 'u16', 0xFFFF)   # Measure Off ...
+        F.set_field(sb, o + 40, 'u16', 13500)    # ... with BPM 135
+        dest = U.export(self.bank, self.drive, 'User07')
+        data = open(os.path.join(dest, 'user_sample.dat'), 'rb').read()
+        self.assertEqual(F.get_field(data, o + 32, 'u32'), 0)
+        self.assertEqual(F.get_field(data, o + 38, 'u16'), 1)
+        self.assertEqual(F.get_field(data, o + 40, 'u16'), 13500)
+
+    def test_plan_warns_over_import_limit(self):
+        self.assertNotIn('Import Error',
+                         ' '.join(U.plan(self.bank, self.drive, 'X')['warnings']))
+        with mock.patch.object(F, 'IMPORT_SAMPLE_LIMIT', 100):
+            w = ' '.join(U.plan(self.bank, self.drive, 'X')['warnings'])
+        self.assertIn('Import Error', w)
+
     def test_plan_warnings(self):
         empty = os.path.join(self.tmp, 'BLANK')
         os.makedirs(empty)

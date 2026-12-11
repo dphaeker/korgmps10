@@ -421,6 +421,8 @@ def create_sample_record(buf, idx, name, frames,
     set_field(buf, o + 32, 'u32', 0)                     # Loop Point
     buf[o + 36] = 0                                      # Loop Off
     buf[o + 37] = beat
+    if bpm and measure == 0xFFFF:
+        measure = 1          # the device never stores a BPM with Measure Off
     set_field(buf, o + 38, 'u16', measure)
     set_field(buf, o + 40, 'u16', bpm)
     buf[o + 42] = category
@@ -446,10 +448,32 @@ def device_fixups(kind, buf):
         o = record_offset('sample', i)
         if o + RECORD_SIZE['sample'] > len(buf):
             break
-        if buf[o + 43] == 0x00 and buf[o + SAMPLE_BYTE48] == 0:
+        if buf[o + 43] != 0x00:
+            continue
+        changed = False
+        if buf[o + SAMPLE_BYTE48] == 0:
             buf[o + SAMPLE_BYTE48] = 100
-            n += 1
+            changed = True
+        # A BPM with Measure Off was rejected on import (device test 13);
+        # the device itself stores Measure 1 with a BPM.
+        if get_field(buf, o + 40, 'u16') and \
+                get_field(buf, o + 38, 'u16') == 0xFFFF:
+            set_field(buf, o + 38, 'u16', 1)
+            changed = True
+        # Loop Off with a Loop Point is never written by the device and was
+        # rejected together with the case above (device test 5).
+        if buf[o + 36] == 0 and get_field(buf, o + 32, 'u32'):
+            set_field(buf, o + 32, 'u32', 0)
+            changed = True
+        n += changed
     return n
+
+
+# All User Data import fails ("Import Error") once the bank's SAMPLE/ WAVs
+# total more than about 40 MiB: 41.0 MB imported, 42.1 MB and 43.8 MB of
+# device-made samples did not (tested on the device, system 2.x, with
+# 28 GB free). The exact limit is between those two sizes.
+IMPORT_SAMPLE_LIMIT = 40 * 1024 * 1024
 
 
 def _init_osc(buf, o, osc_base, level=100):
