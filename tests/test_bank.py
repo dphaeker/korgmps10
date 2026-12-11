@@ -90,7 +90,7 @@ class TestBankSynth(unittest.TestCase):
                          [1000, 2000, 3000])
         self.assertEqual(len(self.bank.wav_files), 3)
 
-    def test_save_copy_preserves_checksum_and_only_edits(self):
+    def test_save_copy_updates_checksum_and_only_edits(self):
         base = F.record_offset('kit', 0)
         F.set_field(self.bank.buf['kit'], base + 24, 'u8', 50)   # 1 byte
         out = tempfile.mkdtemp(dir=self.tmp)
@@ -101,10 +101,10 @@ class TestBankSynth(unittest.TestCase):
             new = open(os.path.join(out, 'user_kit.dat'), 'rb').read()
             self.assertEqual(len(orig), len(new))
             diff = [i for i in range(len(orig)) if orig[i] != new[i]]
-            self.assertEqual(diff, [base + 24])          # only the edited byte
-            # checksum (u16 at 0x10) is verbatim
-            self.assertEqual(struct.unpack_from('<H', new, 0x10)[0],
-                             helpers.CHECKSUM)
+            # only the edited byte and the checksum (u16 at 0x10) change
+            self.assertEqual([i for i in diff if i >= 0x200], [base + 24])
+            self.assertTrue(set(diff) - {base + 24} <= {0x10, 0x11})
+            self.assertTrue(F.verify_checksum(new))
         finally:
             shutil.rmtree(out, ignore_errors=True)
 
@@ -117,7 +117,7 @@ class TestBankSynth(unittest.TestCase):
         bpath, note = self.bank.save_kind('kit')
         after = open(src, 'rb').read()
         self.assertNotEqual(before, after)                 # file changed
-        self.assertIn('checksum LEFT UNCHANGED', note)
+        self.assertIn('checksum recomputed', note)
         self.assertIsNotNone(bpath)                        # backup made
         self.assertTrue(os.path.isfile(bpath))
         self.assertFalse(self.bank.is_dirty('kit'))       # dirty cleared

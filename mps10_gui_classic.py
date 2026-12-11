@@ -11,14 +11,12 @@ MPS10_MIDIimp.txt (TABLE 1-4) is exposed, grouped into sections.
 Safety model
 ------------
 * The bank is loaded into memory as bytearrays. Only the exact bytes a field
-  writes are ever changed; reserved regions and the header checksum field are
-  preserved verbatim.
+  writes are ever changed; reserved regions are preserved verbatim.
 * "Save" writes in place after making a timestamped backup of the .dat file.
 * "Save Copy..." writes the edited files to a folder of your choice (use this
   to test an import on the device before overwriting the bank).
-* The 16-bit checksum at header 0x10 is NOT yet reverse-engineered, so it is
-  left untouched on save and a warning is shown. mps10_format.recompute_checksum
-  is a pluggable hook: drop the algorithm in there and saves become valid.
+* The 16-bit checksum at header 0x10 is recomputed on save and on Save Copy
+  (mps10_format.recompute_checksum), so the device accepts the files.
 """
 import os
 import sys
@@ -1020,15 +1018,16 @@ class App(tk.Tk):
         bk_txt = ('  |  restore point: %s' % bk) if bk else ''
         dirty = sorted(self.bank.dirty)
         if not dirty:
-            self.status_var.set(
-                'Bank loaded — no unsaved changes.%s  NOTE: the 16-bit checksum '
-                'algorithm is unknown, so saved files keep their original checksum.'
-                % bk_txt)
+            bad = self.bank.bad_checksums()
+            cs_txt = ('  |  WRONG CHECKSUM on disk: %s (Save fixes it)'
+                      % ', '.join(bad)) if bad else ''
+            self.status_var.set('Bank loaded — no unsaved changes.%s%s'
+                                % (bk_txt, cs_txt))
         else:
             parts = ['%s (%d bytes)' % (k, self.bank.changed_bytes(k))
                      for k in dirty]
             self.status_var.set('UNSAVED: ' + ', '.join(parts) +
-                                '  — checksum will be left unchanged on save.' + bk_txt)
+                                '  — checksums are recomputed on save.' + bk_txt)
 
     def _on_close(self):
         if self.bank and self.bank.dirty:
@@ -1040,14 +1039,12 @@ class App(tk.Tk):
     def save(self):
         if self.bank is None:
             return
-        if not self.bank.dirty:
+        if not self.bank.needs_save():
             messagebox.showinfo('Save', 'Nothing to save — no changes.')
             return
         msg = ('Write the edited .dat files back to the bank?\n\n'
-               'A timestamped backup of each file is made first.\n\n'
-               'WARNING: the 16-bit checksum algorithm is not yet known, so the '
-               'checksum field is left unchanged. The PD-10 may reject the edited '
-               'file on import. Use "Save Copy…" to test on the device first.')
+               'A timestamped backup of each file is made first, and each '
+               'file\'s checksum is recomputed.')
         if not messagebox.askokcancel('Save', msg):
             return
         results = self.bank.save_all()

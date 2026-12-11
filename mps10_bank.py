@@ -65,6 +65,8 @@ class Bank:
                 self.buf[kind] = None
                 self.orig[kind] = None
         self.dirty = set()
+        self._bad_cs = {k for k, b in self.orig.items()
+                        if b is not None and not F.verify_checksum(b)}
 
     def build_wav_map(self):
         """frames -> wav filename, for resolving sample End Point to a WAV."""
@@ -143,6 +145,11 @@ class Bank:
         a, b = self.orig[kind], self.buf[kind]
         return sum(1 for i in range(min(len(a), len(b))) if a[i] != b[i])
 
+    def bad_checksums(self):
+        """Loaded .dat files whose stored checksum is wrong (the MPS-10
+        would reject them). Saving rewrites the checksum."""
+        return [self.FILES[k] for k in self.bad_checksum_kinds()]
+
     def backup_dir(self):
         d = os.path.join(self.path, MB.BACKUP_ROOT_NAME)
         os.makedirs(d, exist_ok=True)
@@ -159,24 +166,33 @@ class Bank:
             shutil.copy2(src, bpath)
         else:
             bpath = None
-        out = bytearray(self.buf[kind])
+        out = self.buf[kind]
         cs = F.recompute_checksum(out)
-        note = 'checksum recomputed' if cs is not None else \
-               'checksum LEFT UNCHANGED (algorithm unknown)'
+        note = 'checksum recomputed (0x%04X)' % cs
         with open(src, 'wb') as fh:
             fh.write(out)
+        self.orig[kind] = bytearray(out)
         self.dirty.discard(kind)
+        self._bad_cs.discard(kind)
         return bpath, note
 
+    def bad_checksum_kinds(self):
+        return sorted(self._bad_cs)
+
+    def needs_save(self):
+        """True if there are edits, or a file on disk has a wrong checksum."""
+        return bool(self.dirty) or bool(self.bad_checksum_kinds())
+
     def save_all(self):
+        """Write every edited file, plus any whose on-disk checksum is wrong."""
         self.new_wavs = []           # saved: they now belong to the bank
         results = []
-        for kind in sorted(self.dirty):
+        for kind in sorted(self.dirty | set(self.bad_checksum_kinds())):
             results.append((kind,) + self.save_kind(kind))
         return results
 
     def save_copy(self, dest_dir, with_files=True):
-        """Write all loaded buffers to dest_dir (no checksum change).
+        """Write all loaded buffers to dest_dir with fresh checksums.
 
         With *with_files* the rest of the bank folder (SAMPLE/ WAVs,
         startup_param.dat, LOOPER/ ...) is copied too, so dest_dir is a
@@ -205,6 +221,7 @@ class Bank:
                 continue
             fn = self.FILES[kind]
             out = bytearray(self.buf[kind])
+            F.recompute_checksum(out)
             with open(os.path.join(dest_dir, fn), 'wb') as fh:
                 fh.write(out)
             written.append(fn)

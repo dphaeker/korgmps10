@@ -20,6 +20,14 @@ python3 mps10_gui.py /path/to/bank   # open a specific ALL_DATA2/<name> folder
 python3 mps10_gui_classic.py         # the older list/form editor
 ```
 
+Saving recomputes the 16-bit checksum in each `.dat` header, so the MPS-10
+accepts edited files. To check or repair the checksums of a bank by hand:
+
+```bash
+python3 mps10_checksum.py check /path/to/bank
+python3 mps10_checksum.py fix   /path/to/bank   # backs up each file first
+```
+
 Only the Python standard library is needed (Tkinter included). See
 [`mps10_gui_guide.md`](mps10_gui_guide.md) for how to drive it.
 
