@@ -1987,10 +1987,10 @@ class DataPage(Page):
         self.plist = ParamList(body, app, ps, label_w=20, value_w=16,
                                height=app.LCD_BODY_H - 84)
         self.plist.pack(fill='x')
-        tk.Label(body, text='Heads-up: the .dat checksum algorithm is still '
-                 'unknown, so saved files\nkeep their old checksum and the '
-                 'MPS-10 may refuse them. Use "Save copy"\nto test on the '
-                 'device before overwriting your bank.', bg=LCD_BG, fg=WARN,
+        tk.Label(body, text='WRITE and "Save copy" recompute each .dat '
+                 'checksum, so the MPS-10\naccepts the files. "Save copy" '
+                 'is still the safest way to try\nan edit on the device '
+                 'before overwriting your bank.', bg=LCD_BG, fg=WARN,
                  font=(FONT, 9), justify='left').pack(anchor='w', padx=8,
                                                       pady=4)
 
@@ -2234,15 +2234,12 @@ class App(tk.Tk):
     def save(self):
         if self.bank is None:
             return
-        if not self.bank.dirty:
+        if not self.bank.needs_save():
             self.flash('WRITE: nothing to save, no changes.')
             return
         msg = ('Write the edited .dat files back to the bank?\n\n'
-               'A timestamped backup of each file is made first.\n\n'
-               'WARNING: the 16-bit checksum algorithm is not yet known, so '
-               'the checksum field is left unchanged. The MPS-10 may reject '
-               'the edited file on import. Use "Save copy" to test on the '
-               'device first.')
+               'A timestamped backup of each file is made first, and each '
+               'file\'s checksum is recomputed so the MPS-10 accepts it.')
         if not messagebox.askokcancel('WRITE', msg, parent=self):
             return
         results = self.bank.save_all()
@@ -2298,14 +2295,16 @@ class App(tk.Tk):
         rp = os.path.basename(b.backup_path) if b.backup_path else None
         rp_txt = ('   |   restore point: %s' % rp) if rp else ''
         if not b.dirty:
-            self.status_var.set('No unsaved changes.%s   |   checksum: unknown,'
-                                ' saved files keep the old one' % rp_txt)
+            bad = b.bad_checksums()
+            cs_txt = ('   |   WRONG CHECKSUM on disk: %s (WRITE fixes it)'
+                      % ', '.join(bad)) if bad else ''
+            self.status_var.set('No unsaved changes.%s%s' % (rp_txt, cs_txt))
         else:
             parts = ['%s (%d bytes)' % (k, b.changed_bytes(k))
                      for k in sorted(b.dirty)]
             self.status_var.set('UNSAVED: %s   press WRITE to save%s'
                                 % (', '.join(parts), rp_txt))
-        self.btn_write.set_lit(bool(b.dirty), LED_RED)
+        self.btn_write.set_lit(b.needs_save(), LED_RED)
 
     def flash(self, text, ms=4000):
         self.status_var.set(text)

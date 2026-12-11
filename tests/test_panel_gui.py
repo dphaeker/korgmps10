@@ -189,8 +189,8 @@ class TestPanelGui(unittest.TestCase):
         data = open(os.path.join(self.dir, 'user_kit.dat'), 'rb').read()
         self.assertEqual(data[_kit_pad(None, 0, 0, 4)], 42)
         self.assertFalse(app.bank.dirty)
-        # checksum left untouched
-        self.assertEqual(data[0x10:0x12], bytes([0x34, 0x12]))
+        # checksum recomputed for the edited content
+        self.assertTrue(F.verify_checksum(data))
 
     def test_new_instrument_and_import_wav(self):
         app = self.app

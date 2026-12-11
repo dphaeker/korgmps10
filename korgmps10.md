@@ -67,7 +67,7 @@ Arithmetic checks (all hold):
 | `0x04` | 4 | Payload size | usually `filesize − 512`; **sample.dat stores a larger value (0x9C400) that does not match its own file size** — treat as unreliable |
 | `0x08` | 4 | Flag | `2` for kit/instrument/global; `0` for sample/instcat/startup/recorder |
 | `0x0C` | 4 | Record count | sample=10000, instcat=128, kit=100, instrument=2000, others=1 |
-| `0x10` | 4 | **Checksum** (16-bit value) | **algorithm still unknown — see §7** |
+| `0x10` | 4 | **Checksum** (16-bit value) | RFC 1071 Internet checksum of the payload — see §7 |
 | `0x14`–`0x1FF` | 492 | Zero padding | |
 
 ---
@@ -205,27 +205,35 @@ Categories (`user_instcategory.dat` / `user_samplecategory.dat`) organize the li
 
 ---
 
-## 7. The checksum — investigation (UNRESOLVED)
+## 7. The checksum — SOLVED (2026-12-11)
 
-The value at header offset `0x10` is a 16-bit value and is the **main blocker** for
-safely hand-editing the files. What we tested and ruled out:
+The 16-bit value at header `0x10` is the **RFC 1071 "Internet checksum"** of the payload:
 
-- **Not** a plain byte sum / XOR over any region (`0x200:`, `[0x00:0x10]+[0x14:]`,
-  `0x14:`, whole file).
-- **Not** a u16 / u32 sum or XOR (LE) over any region.
-- **Not** an index-weighted byte sum.
-- **Not** any standard CRC16 from the full catalog (ARC, Kermit, X-25, CCITT-FALSE, UMTS,
-  DNP, T10-DIF, Maxim, DVB-S2, XMODEM, …) over the tested regions.
-- **Not** CRC32 (low or high 16 bits).
+1. Take the payload: everything after the 512-byte header (`0x200`), length = u32 at `0x04`.
+2. Read it as **little-endian 16-bit words** (pad an odd final byte with `0x00`).
+3. Add them up, folding any carry above bit 15 back into the low 16 bits (end-around carry).
+4. Invert the result (`~sum & 0xFFFF`) and store it as u16 LE at `0x10`; `0x12–0x13` stay `0`.
 
-Decisive evidence it is *not* a simple sum: the two `User01` kit copies differ in exactly
-5 payload bytes, yet the checksum delta (`0x0BDB → 0x02AB`, Δ `0xF6F0`) does **not** match
-the byte-sum delta (`0x39`). So the checksum is content-dependent but not a trivial sum —
-likely a proprietary/unknown algorithm.
+```python
+def mps10_checksum(dat: bytes) -> int:
+    n = int.from_bytes(dat[4:8], 'little')
+    p = dat[0x200:0x200 + n] + b'\0' * (n & 1)
+    s = sum(int.from_bytes(p[i:i+2], 'little') for i in range(0, len(p), 2))
+    while s >> 16:
+        s = (s & 0xFFFF) + (s >> 16)
+    return ~s & 0xFFFF
+```
 
-> **Implication:** until this is solved, any hand-edit risks the PD-10 rejecting the file
-> on import (or, worse, silently mis-reading it). Do **not** write edited `.dat` files back
-> to the device until this is understood and verified.
+Verified against **every** device-made `.dat` in the `User01`, `User01_edit` and `User02`
+exports: kit, instrument, sample, both category files, global, recorder, `startup_param`
+and `LOOPER/user_looper` (29 files, 0 mismatches). `LOOPER/looprecinf.dat` has no header.
+
+The key clue was `startup_param.dat`: `User01` vs `User02` differ in one payload byte
+(`0x64 → 0x68`, +4) and the checksum moved by exactly −4 (`0xFF9B → 0xFF97`), and
+`0xFFFF − 0x64 = 0xFF9B`. Earlier attempts missed it because they tested plain byte sums
+(a byte at an odd offset weighs ×256 in a word sum) and plain word sums without the
+end-around carry and inversion. Implemented in `mps10_format.compute_checksum` /
+`recompute_checksum`; `mps10_checksum.py check|fix <bank>` checks or repairs files.
 
 ---
 
@@ -236,12 +244,11 @@ likely a proprietary/unknown algorithm.
 - Magic tags, record counts, and record sizes (arithmetic verified).
 - The 8 cymbal WAVs map to sample records 0–7 (frame counts match exactly).
 - `SNARE` is a multi-sample instrument referencing 8 sample IDs with an 8-point velocity curve.
-- The checksum is **not** a standard CRC16/CRC32/sum/XOR.
+- The checksum at `0x10` is the RFC 1071 Internet checksum of the payload (§7).
 - **NEW:** complete binary layouts of sample/instrument/kit decoded via `MPS10_MIDIimp.txt`
   (parameter No. = byte offset); number namespaces; pad→instrument link; valid/invalid flags.
 
 **Still open**
-- The checksum algorithm at `0x10` — now the **only** remaining blocker for hand-editing `.dat`.
 - How "new" instruments are meant to be created (partly answered: use an empty slot, Flag=`FF`→`00`).
 
 ---
@@ -256,9 +263,8 @@ cymbal instrument across 8 notes, assign it to kit pads. This is exactly how the
 snare/hihat/bass were made, needs no binary edits, and cannot corrupt the bank.
 
 **Path B — edit the `.dat` files:** clone a used instrument slot, point its sample IDs at
-the cymbals, assign kit pads, then recompute the `0x10` checksum. **Blocked on solving the
-checksum**; a wrong checksum or structure risks the device rejecting the file or the bank
-mis-loading. A full backup exists (see §10) so nothing is ever lost.
+the cymbals, assign kit pads, then recompute the `0x10` checksum (now known, §7). A wrong structure still risks the
+bank mis-loading. A full backup exists (see §10) so nothing is ever lost.
 
 ---
 
@@ -377,7 +383,7 @@ The flag at header offset `0x08` is the **object version** (note *13): `0x00` = 
 ### 12.7 What it does NOT solve
 
 The file-level **checksum at `0x10`** is not part of the MIDI dump and isn't documented here.
-It remains the only blocker for hand-editing the `.dat` (§7). The SysEx route (§12.6) sidesteps it.
+It has since been solved (§7), so hand-editing the `.dat` no longer needs the SysEx route.
 
 ---
 
@@ -387,7 +393,7 @@ A Tkinter desktop editor for browsing and editing an exported user bank. Two new
 
 | File | Role |
 |---|---|
-| `mps10_format.py` | Pure data model: record layouts (TABLE 1–4) as field descriptors, number namespaces, typed `get_field`/`set_field` over a `bytearray`, and the pluggable `recompute_checksum` hook. No GUI. |
+| `mps10_format.py` | Pure data model: record layouts (TABLE 1–4) as field descriptors, number namespaces, typed `get_field`/`set_field` over a `bytearray`, and the `.dat` checksum (`compute_checksum` / `recompute_checksum`). No GUI. |
 | `mps10_gui.py` | The editor: `Bank` (load/save/backup/dirty), `FormBuilder` (widgets generated from the field tables), `EditorPanel` (record list + form + live reference readout), `App` (tabs, toolbar, status). |
 
 **Run it:** `python3 mps10_gui.py` (stdlib only — `tkinter`; no pip installs). It defaults to the `User02` bank; use *Browse…* to point at any `ALL_DATA2/UserNN` folder.
@@ -414,19 +420,20 @@ Field counts: sample 10, instrument 209, kit 439, category 2. The test suite (`t
 ### Live cross-references (the reverse-engineering payoff)
 The bottom readout resolves links on selection: a **sample** shows its WAV file (matched by End-Point frame count); an **instrument** lists each OSC1/OSC2 sample block → sample number → name → WAV; a **kit** lists all 15 pads → instrument number → user/preset → instrument name.
 
-### Safety model (because the checksum is still unsolved — §7)
+### Safety model
 - **A restore point is taken on every load**, before any edit: all `.dat` files are snapshotted to `<bank>/_mps10_backups/<timestamp>_load/` with a `manifest.json` (content hash + file list). De-duplicated by hash, so re-loading an unchanged bank doesn't pile up folders. See `mps10_backup.py` / `backup_bank.py`.
-- The bank is edited **in memory as a `bytearray`**; only the exact bytes a field writes are changed. Reserved regions and the `0x10` checksum field are **preserved verbatim**.
+- The bank is edited **in memory as a `bytearray`**; only the exact bytes a field writes are changed. Reserved regions are **preserved verbatim**; the `0x10` checksum is recomputed on save.
 - **Save** writes in place after a timestamped per-file backup into `<bank>/_mps10_backups/`.
 - **Save Copy…** writes the edited `.dat` files to a folder you choose — use this to test an import on the device *before* overwriting the bank.
 - **Revert** discards unsaved changes (reload from disk). `Ctrl/Cmd-S` saves.
-- `mps10_format.recompute_checksum(buf)` returns `None` (algorithm unknown), so saves keep the original checksum and the status bar warns about it. **When the algorithm is found, drop it into that one function** and saves become device-valid automatically.
+- `mps10_format.recompute_checksum(buf)` writes the correct checksum (§7) on **Save** and **Save Copy…**. On load, any file whose stored checksum is wrong is listed in the status bar, and **Save** rewrites it.
 
 ### Verification done
-A standard-library `unittest` suite lives in `tests/` (run `python3 tests/run_all.py`): `test_format.py` (namespaces, field tables in range + non-overlapping, accessor round-trips, enum lists), `test_bank.py` (load, load-time backup + de-dup, dirty tracking, `save_copy`/`save_kind` byte-diff + checksum preservation, real-bank read-only integration), `test_checksum.py` (the `None` hook, offset `0x10`, pluggability, verbatim preservation), `test_gui.py` (Tk smoke: tabs, buffers, restore-point status), `test_create.py` (record-creation helpers + editable region fields), `test_gui_workflows.py` (Import WAV / New Instrument flows, collapsible sections), `test_block_layout.py` (velocity × round-robin block-layout model, sample/WAV name resolution, grid + block-edit dialog). **58 tests, all pass.** The suite is hermetic — synthetic banks in a temp dir; the real bank is only ever read and is never written by a test.
+A standard-library `unittest` suite lives in `tests/` (run `python3 tests/run_all.py`): `test_format.py` (namespaces, field tables in range + non-overlapping, accessor round-trips, enum lists), `test_bank.py` (load, load-time backup + de-dup, dirty tracking, `save_copy`/`save_kind` byte-diff + checksum update, real-bank read-only integration), `test_checksum.py` (real device checksum vectors, carry/odd-length cases, save/save-copy recompute, bad-checksum detection, `mps10_checksum.py` CLI), `test_gui.py` (Tk smoke: tabs, buffers, restore-point status), `test_create.py` (record-creation helpers + editable region fields), `test_gui_workflows.py` (Import WAV / New Instrument flows, collapsible sections), `test_block_layout.py` (velocity × round-robin block-layout model, sample/WAV name resolution, grid + block-edit dialog). **91 tests, all pass.** The suite is hermetic — synthetic banks in a temp dir; the real bank is only ever read and is never written by a test.
 
 ### Still open
-The `0x10` checksum. Later attempts (`checksum_battery.py`, `checksum_solve.py`) additionally ruled out Fletcher-16, Adler-16, mod-65535 word sums, and every affine weight `w = a·x + b` over the payload. The exact 5-byte `User01`→`User01_edit` kit delta (checksum `0x0BDB→0x02AB`, byte-sum only `+57`) confirms a **diffusion** algorithm (custom CRC/hash), not a linear sum. Until it's solved, prefer **Save Copy…** + on-device import, or the SysEx route (§12.6).
+Nothing checksum-related: solved in §7. The scratch scripts `checksum_battery.py` /
+`checksum_solve.py` / `analyze.py` record the earlier dead ends.
 
 ## 14. Backups & tests
 

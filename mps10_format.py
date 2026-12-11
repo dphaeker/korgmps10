@@ -340,14 +340,54 @@ def is_valid(buf, kind, index):
     flag_off = {"sample": 43, "instrument": 29, "kit": 26, "category": 24}[kind]
     return get_field(buf, record_offset(kind, index) + flag_off, "u8") == 0x00
 
-# --- Checksum (UNRESOLVED) — pluggable hook ---
+# --- Checksum ---
+# The 16-bit value at header 0x10 is the RFC 1071 "Internet checksum" of the
+# payload: the one's-complement of the one's-complement sum of the payload read
+# as little-endian 16-bit words (end-around carry; an odd final byte is padded
+# with 0x00). The payload is everything after the 512-byte header; its length
+# is the u32 at header 0x04. Bytes 0x12-0x13 stay 0x00. Verified against every
+# device-made .dat in two All User Data exports (kit, instrument, sample, both
+# categories, global, recorder, startup_param, LOOPER/user_looper).
+HEADER_SIZE = 0x200
+
+
 def checksum_offset():
     return 0x10
 
+
+def _payload(buf):
+    n = struct.unpack_from('<I', buf, 4)[0] if len(buf) >= 8 else 0
+    avail = len(buf) - HEADER_SIZE
+    if not 0 < n <= avail:
+        n = max(avail, 0)
+    return bytes(buf[HEADER_SIZE:HEADER_SIZE + n])
+
+
+def compute_checksum(buf):
+    """The checksum the MPS-10 expects for *buf* (a whole .dat file)."""
+    p = _payload(buf)
+    if len(p) % 2:
+        p += b'\0'
+    s = sum(struct.unpack('<%dH' % (len(p) // 2), p))
+    while s >> 16:
+        s = (s & 0xFFFF) + (s >> 16)
+    return ~s & 0xFFFF
+
+
+def stored_checksum(buf):
+    return struct.unpack_from('<H', buf, checksum_offset())[0]
+
+
+def verify_checksum(buf):
+    """True if the stored checksum matches the payload."""
+    return stored_checksum(buf) == compute_checksum(buf)
+
+
 def recompute_checksum(buf):
-    """Return a checksum for buf, or None if the algorithm is unknown.
-    The GUI treats None as 'leave the stored bytes untouched'."""
-    return None
+    """Write the correct checksum into *buf* (a bytearray) and return it."""
+    cs = compute_checksum(buf)
+    struct.pack_into('<H', buf, checksum_offset(), cs)
+    return cs
 
 
 # --- New-record creation helpers ---

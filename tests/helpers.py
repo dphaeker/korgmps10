@@ -27,7 +27,7 @@ SPEC = {
     'samplecategory': (b'iSCT', 0, 'category', 24, 'user_samplecategory.dat'),
 }
 
-CHECKSUM = 0x1234   # known value written into every synthetic header
+CHECKSUM = None     # default: write the correct checksum for the content
 
 
 def _header(magic, version, count, recsize, checksum):
@@ -37,7 +37,7 @@ def _header(magic, version, count, recsize, checksum):
     struct.pack_into('<I', h, 4, count * recsize)   # payload size
     struct.pack_into('<I', h, 8, version)
     struct.pack_into('<I', h, 12, count)
-    struct.pack_into('<I', h, 16, checksum)         # checksum (low 16 bits)
+    struct.pack_into('<I', h, 16, checksum or 0)    # checksum (low 16 bits)
     return bytes(h)
 
 
@@ -56,6 +56,8 @@ def synth_dat(kind, valid_names, checksum=CHECKSUM):
         o = 512 + i * recsize
         F.set_field(buf, o, 'name', name, 24)
         buf[o + flag_off] = 0x00
+    if checksum is None:
+        F.recompute_checksum(buf)
     return bytes(buf)
 
 

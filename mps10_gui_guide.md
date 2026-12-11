@@ -43,13 +43,14 @@ python3 tests/run_all.py        # GUI tests skip without tkinter / a display
 | `mps10_bank.py` | The in-memory bank (load, dirty tracking, save, WAV lookup, import) shared by both editors |
 | `mps10_presets.py` | Generated: effect type / parameter names and preset INST names |
 | `tools/gen_presets.py` | Regenerates `mps10_presets.py` from the Korg docs |
-| `mps10_format.py` | Data model: record layouts, namespaces, enums, typed `get_field`/`set_field`, record-creation helpers (`find_free_slot`, `create_sample_record`, `create_instrument_record`), the `recompute_checksum()` hook |
+| `mps10_format.py` | Data model: record layouts, namespaces, enums, typed `get_field`/`set_field`, record-creation helpers (`find_free_slot`, `create_sample_record`, `create_instrument_record`), the `.dat` checksum (`compute_checksum` / `recompute_checksum`) |
+| `mps10_checksum.py` | Checks or repairs `.dat` checksums: `python3 mps10_checksum.py check <bank>` (or `fix`) |
 | `mps10_backup.py` | Backup layer: snapshot all `.dat` files with a manifest + content hash |
 | `backup_bank.py` | Manual backup CLI (`--list`, `--force`) |
-| `tests/` | 51-test `unittest` suite (`run_all.py`, `helpers.py`, `test_format/bank/checksum/gui/create/gui_workflows.py`) |
-| `korgmps10.md` | Technical notes: binary format, checksum investigation, §14 backups & tests |
+| `tests/` | `unittest` suite (`run_all.py`, `helpers.py`, `test_format/bank/checksum/gui/create/gui_workflows.py`) |
+| `korgmps10.md` | Technical notes: binary format, the checksum (§7), §14 backups & tests |
 | `analyze.py`, `decode_dat.py`, `decode_kit.py` | Reverse-engineering / decoding helpers |
-| `checksum_battery.py`, `checksum_solve.py` | Checksum cracking attempts (all failed — see §7) |
+| `checksum_battery.py`, `checksum_solve.py` | Earlier checksum cracking attempts (dead ends; the answer is in §7) |
 | `extract_pdfs.py` | Pulls text out of the Korg PDF manuals |
 | `mps10_settings.py` | Loads `settings.json` — machine-specific folder paths & names (no personal paths hard-coded) |
 | `settings.example.json` | Template for `settings.json`; copy it and set `korgmps10_dir` (`settings.json` itself is gitignored) |
@@ -177,8 +178,8 @@ drum library. Every instrument folder becomes one INST:
 ![The imported kit](docs/import_kit_after.png)
 
 Nothing is written until **WRITE**. **Revert** also deletes the WAVs the
-import copied. Because of the checksum (§7), try it with **Save copy** first:
-it now writes a complete bank folder (the `.dat` files plus `SAMPLE/` and the
+import copied. WRITE and **Save copy** both recompute the `.dat` checksums
+(§7). **Save copy** is still the safest first test: it writes a complete bank folder (the `.dat` files plus `SAMPLE/` and the
 rest), which you can put on the device under `MPS_10/ALL_DATA2/` as a new
 bank to load.
 
@@ -190,7 +191,7 @@ until it is confirmed on the device. Both are generated into `mps10_presets.py`
 by `tools/gen_presets.py`.
 
 **Things it does not do (yet):** play sounds, edit preset INSTs (they live in
-the device ROM), or fix the `.dat` checksum (see §7).
+the device ROM).
 
 ## 3b. The classic list editor (`mps10_gui_classic.py`)
 
@@ -243,8 +244,8 @@ section and §4-5 describe it.
   section header (▼/▶) to fold it. Scrollable. Widgets are typed (spinbox /
   entry / combobox) and write straight into the in-memory bank.
 - **Live reference readout (bottom)** — cross-references for the selected record.
-- **Status bar** — unsaved-changes summary + the active restore point; warns
-  that the checksum is left unchanged.
+- **Status bar** — unsaved-changes summary + the active restore point; flags
+  any `.dat` on disk whose checksum is wrong (Save fixes it).
 
 ### Form sections by record type
 
@@ -340,8 +341,7 @@ instrument each block and pad points at, without leaving the editor.
 ## 6. How editing works (safety model)
 
 The bank is held **in memory as a `bytearray`**. Editing a field writes only the
-exact bytes that field owns; reserved regions and the header checksum are
-**preserved verbatim**. A wrong guess about one field can never corrupt the rest
+exact bytes that field owns; reserved regions are **preserved verbatim**. A wrong guess about one field can never corrupt the rest
 of the bank.
 
 - **On load** a full `.dat` snapshot is taken (`_mps10_backups/<ts>_load/`).
@@ -349,10 +349,12 @@ of the bank.
 - **Save Copy…** writes the edited `.dat` files to a folder you choose — use
   this to test an import on the device *before* overwriting the bank.
 - **Revert** reloads from disk, discarding unsaved changes.
-- The unsolved `0x10` checksum is left untouched on save (the status bar warns).
-  `mps10_format.recompute_checksum(buf)` returns `None`; **when the algorithm is
-  found, drop it into that one function** and saves become device-valid
-  automatically.
+- **Save** and **Save Copy…** recompute the `0x10` checksum
+  (`mps10_format.recompute_checksum`), so the device accepts the files. If a
+  file on disk already has a wrong checksum (for example one saved by an older
+  version of this editor), the status bar names it and **Save** rewrites it.
+  `python3 mps10_checksum.py check <bank>` / `fix <bank>` does the same from
+  the command line.
 
 ---
 
@@ -362,7 +364,7 @@ of the bank.
 
 - **Header — 512 bytes**, then fixed-size records:
   - `0x00` magic · `0x04` payload size (`count × record size`) · `0x08` object
-    version · `0x0C` record count · `0x10` **16-bit checksum (unsolved)**.
+    version · `0x0C` record count · `0x10` **16-bit checksum** (below).
 - **Magics / records:**
 
   | Kind | File | Magic | Version | Record | Count |
@@ -389,28 +391,18 @@ Each sample's **End Point** (offset 28, a frame count) identifies its WAV. All
 the editor resolves sample → WAV, instrument block → sample → WAV, and
 kit pad → instrument automatically (the live readout in §5).
 
-### The checksum — UNRESOLVED
+### The checksum — solved
 
-The 16-bit checksum at `0x10` is **not yet solved**. What we've established:
-
-- It is a **diffusion** algorithm (a custom CRC or hash), not a linear sum: the
-  exact 5-byte `User01 → User01_edit` kit delta changed the checksum
-  `0x0BDB → 0x02AB` while the byte-sum moved only `+57`.
-- **Ruled out** by `checksum_battery.py` / `checksum_solve.py`: Fletcher-16,
-  Adler-16, mod-65535 word sums, and every affine weight `w = a·x + b` over the
-  payload.
-- Until it's solved the editor **preserves the stored checksum verbatim**, so an
-  edited file may be **rejected on import**. Two workarounds: test with
-  **Save Copy…** + on-device import, or use the **SysEx editor protocol**
-  (func `72`/`73`/`77`), which lets the device compute the checksum itself.
+The 16-bit value at `0x10` is the **RFC 1071 Internet checksum** of the payload
+(everything after the 512-byte header): add the payload up as little-endian
+16-bit words, fold carries back into the low 16 bits, invert. It matches every
+device-made `.dat` in the exports (details in `korgmps10.md` §7). The editor
+writes it on every save.
 
 ---
 
 ## 8. Limitations & open questions
 
-- **Checksum unknown** — the one thing standing between an edited bank and a
-  guaranteed-valid on-device import (see §7). `recompute_checksum()` is the
-  single drop-in point for a solution.
 - **Start / End / Loop Point edits may be ignored by the device** — the spec marks
   them "cannot be changed" via the device's own editor. This tool writes the bytes
   directly, but the device may still derive or override them; End Point also keys
@@ -435,7 +427,7 @@ The 16-bit checksum at `0x10` is **not yet solved**. What we've established:
 4. **Check the live readout** to confirm which WAV / instrument each block and
    pad references.
 5. **Save Copy…** to a folder, copy it to the SD card / device, and **test the
-   import** (the safe path while the checksum is unsolved).
+   import** before overwriting your bank.
 6. If the device accepts it, **Save** (in place) or copy the edited `.dat` files
    back into the bank.
 7. To undo everything, **Revert** (unsaved) or restore from
@@ -446,10 +438,10 @@ The 16-bit checksum at `0x10` is **not yet solved**. What we've established:
 ## 10. Further reading
 
 - **`korgmps10.md`** — the full technical reference: byte-level format, the
-  checksum investigation history, the MIDI-implementation legend, and §14
+  checksum (§7), the MIDI-implementation legend, and §14
   (backups & tests).
-- **`tests/`** — 51 `unittest` tests covering the format model, the Bank
-  edit/backup/save behaviour, checksum preservation, record creation, the GUI
+- **`tests/`** — 91 `unittest` tests covering the format model, the Bank
+  edit/backup/save behaviour, the checksum, record creation, the GUI
   smoke test, and the import / instrument-creation workflows.
 - **`MPS10_MIDIimp.txt`** (`…/KorgMPS10/`) — the authoritative binary-format
   spec the field tables were derived from.
