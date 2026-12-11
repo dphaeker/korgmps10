@@ -218,6 +218,39 @@ class InstPlan(object):
         self.loud_bottoms = bottoms[len(self.soft):]
         self.split = self.loud_bottoms[0] if self.soft and self.loud else None
 
+    @classmethod
+    def from_zones(cls, name, zones, use_osc2=True):
+        """Plan from velocity zones [(path, vel_min, vel_max)] as a
+        sampler preset defines them. Zones with the same range become round
+        robins; each chosen layer keeps the zone's own bottom velocity."""
+        byrange = {}
+        for path, lo, hi in zones:
+            byrange.setdefault((int(lo), int(hi)), []).append(path)
+        keys = sorted(byrange)
+        groups = [byrange[k] for k in keys]
+        vmin = {p: k[0] for k in keys for p in byrange[k]}
+        plan = cls(name, [], 'auto', False)
+        plan.paths = [p for g in groups for p in g]
+        plan.groups = groups
+        total = sum(min(len(g), MAX_BLOCKS) for g in groups)
+        plan.osc2 = bool(use_osc2) and (len(groups) > MAX_BLOCKS or
+                                        (total > MAX_BLOCKS and len(groups) > 1))
+        if plan.osc2:
+            g16 = _pick_evenly(groups, min(len(groups), 2 * MAX_BLOCKS))
+            half = len(g16) // 2
+            plan.soft, plan.loud = fit_osc(g16[:half]), fit_osc(g16[half:])
+        else:
+            plan.soft, plan.loud = [], fit_osc(groups)
+        bottoms = [vmin[l[0]] for l in plan.soft + plan.loud]
+        if bottoms:
+            bottoms[0] = 1
+            for i in range(1, len(bottoms)):        # keep them rising
+                bottoms[i] = max(bottoms[i], bottoms[i - 1] + 1)
+        plan.soft_bottoms = bottoms[:len(plan.soft)]
+        plan.loud_bottoms = bottoms[len(plan.soft):]
+        plan.split = plan.loud_bottoms[0] if plan.soft and plan.loud else None
+        return plan
+
     @property
     def used(self):
         return [p for layer in self.soft + self.loud for p in layer]
@@ -486,10 +519,11 @@ ROLE_PADS = [
     ('crash', ('CRASH', 'SPLASH', 'CHINA'), [6]),
     ('ride', ('RIDE',), [7]),
     ('hhopen', ('OPEN',), [8]),
-    ('hhfoot', ('FOOT', 'PEDAL'), [14]),
+    ('hhfoot', ('FOOT', 'PEDAL'), []),
     ('hhclosed', ('HIHAT', 'HI HAT', 'HAT', 'HHT', 'HH'), [9]),
 ]
-FREE_ORDER = [11, 12, 13, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14]
+# pads 1-10 first; triggers A-D and the pedal only when the pads are full
+FREE_ORDER = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
 
 
 def drum_role(name):
@@ -539,8 +573,6 @@ def layout_kit(insts):
             pads[free[0]] = x[0]
         else:
             rest.append(x)
-    if 2 in pads and 10 not in pads:      # trigger A doubles the kick pad
-        pads[10] = pads[2]
     left = []
     for x in rest:
         free = [p for p in FREE_ORDER if p not in pads]
@@ -549,6 +581,42 @@ def layout_kit(insts):
         else:
             left.append(x)
     return pads, left
+
+
+HAT_WORD = re.compile(r'\b(?:HI ?HAT|HIHAT|HAT|HH|HHT)\b\s*([A-Z])?(?=\d|\b)')
+
+
+def hat_group(name):
+    """Hi-hat set of an INST name: 'A' for 'HIHAT A OPEN', 'B' for
+    'HH B CLOSED', '' for a hat with no letter, None for no hat."""
+    u = ' %s ' % re.sub(r'[_\-]', ' ', name.upper())
+    m = HAT_WORD.search(u)
+    if not m:
+        return None
+    letter = m.group(1) or ''
+    if letter in ('O', 'C', 'F', 'H'):       # OPEN / CLOSED / FOOT / HALF
+        rest = u[m.end(1) - 1:].split()
+        if rest and len(rest[0]) > 1:
+            letter = ''
+    return letter
+
+
+def choke_modes(pads_names):
+    """{pad: mode} putting each hi-hat set in its own Exclusive group so a
+    closed or foot hat cuts off the open hat, like the device's Pad Mode
+    Exclusive1 / Exclusive2 (only two groups exist)."""
+    sets = {}
+    for pad, name in pads_names.items():
+        g = hat_group(name)
+        if g is not None:
+            sets.setdefault(g, []).append(pad)
+    modes = {}
+    for n, g in enumerate(sorted(sets)[:2]):
+        if len(sets[g]) < 2:
+            continue
+        for pad in sets[g]:
+            modes[pad] = 1 + n                 # Exclusive1 / Exclusive2
+    return modes
 
 
 def free_kit_slot(bank, exclude=()):
@@ -578,9 +646,11 @@ def _template_kit(bank):
     return None
 
 
-def make_kits(bank, insts, name):
+def make_kits(bank, insts, name, chokes=True, modes=None, pad_values=None):
     """Create as many kits as needed for [(inst_idx, inst_name)], named
-    *name*, *name* 2 ... Returns the kit indices."""
+    *name*, *name* 2 ... Returns the kit indices. *modes* {inst_idx: Pad
+    Mode} overrides the automatic hi-hat chokes; *pad_values* {inst_idx:
+    {'level': 0-100, 'pan': -16..16, 'pitch': cents}} sets pad values."""
     if not bank.is_loaded('kit'):
         raise ValueError('The bank has no kit file.')
     buf = bank.buf['kit']
@@ -604,11 +674,32 @@ def make_kits(bank, insts, name):
         F.set_field(buf, o, 'name', clean_name(name if n == 1 else
                                                '%s %d' % (name[:21], n)), 24)
         buf[o + 26] = 0
+        names = dict(todo)
         pads, todo = layout_kit(todo)
         for p in range(15):
             F.set_field(buf, o + 640 + 16 * p, 'u16', 0)
+            buf[o + 640 + 16 * p + 9] = 0             # Pad Mode Normal
         for p, ii in pads.items():
             F.set_field(buf, o + 640 + 16 * p, 'u16', F.INST_USER_BASE + ii)
+        if modes is not None:
+            for p, ii in pads.items():
+                buf[o + 640 + 16 * p + 9] = modes.get(ii, 0)
+        elif chokes:
+            for p, mode in choke_modes({p: names[ii] for p, ii in
+                                        pads.items()}).items():
+                buf[o + 640 + 16 * p + 9] = mode
+        for p, ii in pads.items():
+            v = (pad_values or {}).get(ii)
+            if not v:
+                continue
+            po = o + 640 + 16 * p
+            if 'level' in v:
+                buf[po + 4] = max(0, min(100, int(v['level'])))
+            if 'pan' in v:
+                F.set_field(buf, po + 5, 's8', max(-16, min(16, int(v['pan']))))
+            if 'pitch' in v:
+                F.set_field(buf, po + 6, 's16',
+                            max(-2400, min(1200, int(v['pitch']))))
         made.append(k)
         n += 1
     bank.mark_dirty('kit')

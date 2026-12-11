@@ -216,7 +216,7 @@ class TestScanAndApply(BankCase):
             return F.get_field(kb, o + 640 + 16 * p, 'u16') - F.INST_USER_BASE
         self.assertEqual(pad(0), ids['LIB SNARE'])
         self.assertEqual(pad(2), ids['LIB KICK'])
-        self.assertEqual(pad(10), ids['LIB KICK'])        # trigger A
+        self.assertEqual(pad(10), -F.INST_USER_BASE)      # A-D stay empty
         self.assertEqual(pad(6), ids['LIB CRASH'])
         self.assertEqual(pad(9), ids['LIB HIHAT CLOSED'])
 
@@ -225,6 +225,31 @@ class TestScanAndApply(BankCase):
         pads, left = MI.layout_kit(insts)
         self.assertEqual(len(pads), 15)
         self.assertEqual(len(left), 5)
+        # pads 1-10 fill before the triggers and pedal
+        pads, left = MI.layout_kit(insts[:10])
+        self.assertEqual(sorted(pads), list(range(10)))
+
+    def test_hihat_choke_groups(self):
+        self.assertEqual(MI.hat_group('SDD 2 HIHAT A OPEN'), 'A')
+        self.assertEqual(MI.hat_group('HH B Closed'), 'B')
+        self.assertEqual(MI.hat_group('HH Open'), '')
+        self.assertIsNone(MI.hat_group('SDD 2 KICK'))
+        self.assertEqual(MI.choke_modes({0: 'HH Closed', 1: 'HH Open',
+                                         3: 'HH B Closed', 4: 'HH B Open',
+                                         5: 'KICK', 6: 'HAT C'}),
+                         {0: 1, 1: 1, 3: 2, 4: 2})
+        hats = [(MI.apply_plan(self.bank, MI.InstPlan(n, [p])), n)
+                for n, p in (('HIHAT A OPEN', self._one()),
+                             ('HIHAT A CLOSED', self._one()))]
+        k = MI.make_kits(self.bank, hats, 'HATS')[0]
+        kb = self.bank.buf['kit']
+        o = F.record_offset('kit', k) + 640
+        modes = [kb[o + 16 * p + 9] for p in range(15)]
+        self.assertEqual(modes.count(1), 2)                # Exclusive1
+
+    def _one(self):
+        return sorted(os.path.join(dp, f) for dp, _d, fs in
+                      os.walk(self.lib) for f in fs)[0]
 
     def test_discard_new_wavs_on_revert(self):
         plan = [p for p in MI.scan_folder(self.lib) if p.name == 'LIB CRASH'][0]
