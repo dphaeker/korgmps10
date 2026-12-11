@@ -209,7 +209,8 @@ class Bank:
             own = set(self.FILES.values())
             for root, dirs, files in os.walk(self.path):
                 rel = os.path.relpath(root, self.path)
-                dirs[:] = [d for d in dirs if not d.startswith('.')]
+                dirs[:] = [d for d in dirs if not d.startswith('.') and
+                           not (rel == '.' and d == S.backup_subdir())]
                 for fn in files:
                     if fn.startswith('.') or (rel == '.' and fn in own):
                         continue
@@ -219,7 +220,7 @@ class Bank:
                             os.path.getsize(dst) == os.path.getsize(src):
                         continue
                     os.makedirs(os.path.dirname(dst), exist_ok=True)
-                    shutil.copy2(src, dst)
+                    shutil.copyfile(src, dst)      # data only, no Mac xattrs
         for kind in self.buf:
             if self.buf[kind] is None:
                 continue

@@ -136,6 +136,29 @@ PAD EDIT screen on p.21):
 | Esc | EXIT |
 | Ctrl-S (Cmd-S on a Mac) | WRITE |
 
+### Saving to a USB flash drive
+
+**File > Save to USB flash drive…** (also on UTILITY / DATA) writes the bank
+the way the MPS-10 reads it:
+
+```
+<drive>/MPS_10/ALL_DATA2/<Name>/
+    user_*.dat, startup_param.dat, LOOPER/, SAMPLE/0000.WAV ...
+```
+
+![Save to USB flash drive](docs/usb_export.png)
+
+- The owner's manual says `ALL_DATA`, but the folders the device itself
+  writes with system 2.x are `ALL_DATA2` (and `UTILITY2`), so that is used.
+- It writes the editor's current state, unsaved edits included, with fresh
+  checksums. The editor's backups and macOS hidden files (`.DS_Store`, `._*`)
+  are left out. A folder with the same name is replaced after you confirm.
+- Names: letters, numbers, space, `_` and `-`, up to 16 characters.
+- Format the drive on the MPS-10 first (UTILITY > Format), as the manual asks.
+- On the MPS-10: UTILITY > Import & Export > All User Data > Import > Folder:
+  pick the name > Execute. This replaces **all** user data on the device, so
+  export the device's own data first if you want to keep it.
+
 ### Hearing pads, the menus and STOP ALL
 
 ![Settings menu and STOP ALL](docs/sound_menu.png)
