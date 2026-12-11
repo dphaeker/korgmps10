@@ -107,12 +107,16 @@ PAD_NAMES = ['%d' % (i + 1) for i in range(10)] + ['A', 'B', 'C', 'D', 'Pedal']
 PAD_LONG = ['PAD %d' % (i + 1) for i in range(10)] + \
            ['TRIG A', 'TRIG B', 'TRIG C', 'TRIG D', 'PEDAL']
 
-WIN_W, WIN_H = 1280, 790
-UNIT_H = 735
-CC_Y, CC_H = 12, 54
-MID_Y, MID_H = 76, 158
-BOT_Y, BOT_H = 244, 250
-PANEL_X, PANEL_Y, PANEL_W, PANEL_H = 286, 244, 708, 482
+WIN_W = 1280
+LCD_W, LCD_H = 560, 400            # the centre screen
+CC_Y, CC_H = 10, 38                # CC pads 7-10
+MID_Y, MID_H = 56, 96              # pads 3-6
+EXT_H, PED_H, GAP = 54, 44, 16     # triggers A-D, pedal / STOP ALL
+PANEL_W, PANEL_H = LCD_W + 214, LCD_H + 78
+PANEL_X, PANEL_Y = (WIN_W - PANEL_W) // 2, MID_Y + MID_H + 8
+BOT_Y, BOT_H = PANEL_Y, PANEL_H - (GAP + EXT_H + GAP + PED_H)
+UNIT_H = PANEL_Y + PANEL_H + 12
+WIN_H = UNIT_H + 56
 PAD_W = (WIN_W - 24 - 3 * 8) / 4.0
 
 
@@ -128,14 +132,15 @@ def pad_rects():
     r[0] = (12, BOT_Y, PANEL_X - 10, BOT_Y + BOT_H)      # pad 1
     r[1] = (PANEL_X + PANEL_W + 10, BOT_Y, WIN_W - 12, BOT_Y + BOT_H)  # pad 2
     # external inputs: A B under pad 1, C D under pad 2, pedal under C/D
-    ty = BOT_Y + BOT_H + 12
+    ty = BOT_Y + BOT_H + GAP
     lw = (PANEL_X - 10 - 12 - 8) / 2.0
-    r[10] = (12, ty, 12 + lw, ty + 64)
-    r[11] = (12 + lw + 8, ty, PANEL_X - 10, ty + 64)
+    r[10] = (12, ty, 12 + lw, ty + EXT_H)
+    r[11] = (12 + lw + 8, ty, PANEL_X - 10, ty + EXT_H)
     rx = PANEL_X + PANEL_W + 10
-    r[12] = (rx, ty, rx + lw, ty + 64)
-    r[13] = (rx + lw + 8, ty, WIN_W - 12, ty + 64)
-    r[14] = (12, ty + 76, PANEL_X - 10, ty + 76 + 52)
+    r[12] = (rx, ty, rx + lw, ty + EXT_H)
+    r[13] = (rx + lw + 8, ty, WIN_W - 12, ty + EXT_H)
+    py = ty + EXT_H + GAP
+    r[14] = (12, py, PANEL_X - 10, py + PED_H)
     return r
 
 
@@ -2335,7 +2340,7 @@ MODE_LABELS = [('kit', 'KIT'), ('inst', 'INST'), ('sample', 'SAMPLE'),
 # ------------------------------------------------------------ side panels --
 LIB_W = 310          # left library panel
 INSP_W = 492         # width of one inspector section
-INSP_H = 340         # default height of the bottom inspector
+INSP_H = 300         # default height of the bottom inspector
 PANEL_BG = '#101114'
 # Right click is Button-2 in Tk on macOS, Button-3 elsewhere; Control-click
 # is the one-button Mac habit.
@@ -3016,8 +3021,8 @@ class InspectorPanel(tk.Frame):
 
 # ------------------------------------------------------------ App ----------
 class App(tk.Tk):
-    LCD_W, LCD_H = 494, 360
-    LCD_BODY_H = 360 - 30 - 24 - 6
+    LCD_W, LCD_H = LCD_W, LCD_H
+    LCD_BODY_H = LCD_H - 30 - 24 - 6
 
     def __init__(self, bank_path=None):
         super().__init__()
@@ -3428,7 +3433,7 @@ class App(tk.Tk):
                        lambda e, p=p: self.click_pad(p, e))
             c.tag_bind(tag, '<Double-Button-1>',
                        lambda e, p=p: self.pad_to_inst(p))
-        c.create_text(18, self.rects[14][1] - 8, anchor='w',
+        c.create_text(18, self.rects[10][1] - 8, anchor='w',
                       text='EXTERNAL INPUTS', fill='#6a6a72',
                       font=(FONT, 8, 'bold'))
         rx = self.rects[12][0]
@@ -3503,7 +3508,7 @@ class App(tk.Tk):
             b.pack(pady=3)
         # mode buttons under the LCD
         modes = tk.Frame(pf, bg=PANEL)
-        modes.place(x=106, y=self.LCD_H + 22, width=self.LCD_W + 8, height=60)
+        modes.place(x=106, y=self.LCD_H + 20, width=self.LCD_W + 8, height=50)
         tk.Label(modes, text='MODE', bg=PANEL, fg='#c8c8cc',
                  font=F_PANEL).pack()
         row = tk.Frame(modes, bg=PANEL)
@@ -3514,8 +3519,8 @@ class App(tk.Tk):
             b.pack(side='left', padx=3)
             self.mode_btns[m] = b
         logo = tk.Frame(pf, bg=PANEL)
-        logo.place(x=106 + self.LCD_W + 12, y=self.LCD_H + 22,
-                   width=PANEL_W - self.LCD_W - 124, height=60)
+        logo.place(x=106 + self.LCD_W + 12, y=self.LCD_H + 20,
+                   width=PANEL_W - self.LCD_W - 124, height=50)
         tk.Label(logo, text='MPS-10', bg=PANEL, fg='#e8e8ec',
                  font=(FONT, 13, 'bold')).pack(anchor='w')
         tk.Label(logo, text='EDITOR', bg=PANEL, fg='#8a8a92',
@@ -3719,7 +3724,7 @@ class App(tk.Tk):
             if self.bank:
                 num = self.pad_inst_number(p)
                 name = self.bank.inst_label(num)
-                c.create_text(cx, (y0 + y1) / 2.0 + (4 if small else 0),
+                c.create_text(cx, (y0 + y1) / 2.0 - (2 if small else 0),
                               text=name, width=(x1 - x0) - 20,
                               fill='#7d7d84' if num == 0 else '#f0f0f3',
                               font=F_PAD_TXT if small else (FONT, 12, 'bold'),
