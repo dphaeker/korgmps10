@@ -67,7 +67,7 @@ Arithmetic checks (all hold):
 | `0x04` | 4 | Payload size | usually `filesize − 512`; **sample.dat stores a larger value (0x9C400) that does not match its own file size** — treat as unreliable |
 | `0x08` | 4 | Flag | `2` for kit/instrument/global; `0` for sample/instcat/startup/recorder |
 | `0x0C` | 4 | Record count | sample=10000, instcat=128, kit=100, instrument=2000, others=1 |
-| `0x10` | 4 | **Checksum** (16-bit value) | RFC 1071 Internet checksum of the payload — see §7 |
+| `0x10` | 4 | **Checksum** (16-bit value) | Internet-style checksum of the payload, carry folded once — see §7 |
 | `0x14`–`0x1FF` | 492 | Zero padding | |
 
 ---
@@ -207,11 +207,12 @@ Categories (`user_instcategory.dat` / `user_samplecategory.dat`) organize the li
 
 ## 7. The checksum — SOLVED (2026-12-11)
 
-The 16-bit value at header `0x10` is the **RFC 1071 "Internet checksum"** of the payload:
+The 16-bit value at header `0x10` is an **Internet-style (RFC 1071) checksum** of the payload, with one quirk in step 3:
 
 1. Take the payload: everything after the 512-byte header (`0x200`), length = u32 at `0x04`.
 2. Read it as **little-endian 16-bit words** (pad an odd final byte with `0x00`).
-3. Add them up, folding any carry above bit 15 back into the low 16 bits (end-around carry).
+3. Add them up, then fold the carry back **once**: `s = (s & 0xFFFF) + (s >> 16)`. Do NOT repeat
+   the fold. If that one fold carries again, the extra bit is simply dropped.
 4. Invert the result (`~sum & 0xFFFF`) and store it as u16 LE at `0x10`; `0x12–0x13` stay `0`.
 
 ```python
@@ -219,10 +220,18 @@ def mps10_checksum(dat: bytes) -> int:
     n = int.from_bytes(dat[4:8], 'little')
     p = dat[0x200:0x200 + n] + b'\0' * (n & 1)
     s = sum(int.from_bytes(p[i:i+2], 'little') for i in range(0, len(p), 2))
-    while s >> 16:
-        s = (s & 0xFFFF) + (s >> 16)
+    s = (s & 0xFFFF) + (s >> 16)      # one fold only
     return ~s & 0xFFFF
 ```
+
+**The one-fold quirk is what caused "Import Error"** (found 2026-12-11). A textbook RFC 1071
+checksum keeps folding until no carry is left. The device folds once, so when that fold
+carries again its value is 1 higher (device-made `Zserww/user_sample.dat` = `7FEF`, RFC 1071
+gives `7FEE`). The editor used the textbook version, so about half of its saved files carried a
+checksum the device rejected. Across 26 device import tests (test1–test25), every bank that
+imported had one-fold checksums in all files and every bank that failed had at least one file
+with the RFC value. Gaps in sample numbering, BPM/Measure, loop points, WAV chunks and total
+sample size (160 MB imports fine) were all red herrings.
 
 Verified against **every** device-made `.dat` in the `User01`, `User01_edit` and `User02`
 exports: kit, instrument, sample, both category files, global, recorder, `startup_param`
@@ -244,7 +253,7 @@ end-around carry and inversion. Implemented in `mps10_format.compute_checksum` /
 - Magic tags, record counts, and record sizes (arithmetic verified).
 - The 8 cymbal WAVs map to sample records 0–7 (frame counts match exactly).
 - `SNARE` is a multi-sample instrument referencing 8 sample IDs with an 8-point velocity curve.
-- The checksum at `0x10` is the RFC 1071 Internet checksum of the payload (§7).
+- The checksum at `0x10` is an Internet-style checksum of the payload, carry folded once (§7).
 - **NEW:** complete binary layouts of sample/instrument/kit decoded via `MPS10_MIDIimp.txt`
   (parameter No. = byte offset); number namespaces; pad→instrument link; valid/invalid flags.
 

@@ -1,8 +1,9 @@
 """
 tests/test_checksum.py — the 16-bit .dat header checksum.
 
-The checksum at header 0x10 is the RFC 1071 Internet checksum of the payload
-(little-endian 16-bit words, end-around carry, inverted). The vectors below
+The checksum at header 0x10 is an Internet-style checksum of the payload
+(little-endian 16-bit words, carry folded back ONCE, inverted). It differs
+from RFC 1071 only when that single fold carries again. The vectors below
 are real device-made files from an MPS-10 "All User Data" export.
 
 Hermetic: synthetic banks in a temp dir. Never touches the real bank.
@@ -55,6 +56,16 @@ class TestAlgorithm(unittest.TestCase):
         # 0xFFFF + 0x0002 = 0x10001 -> folds to 0x0002 -> ~ = 0xFFFD
         buf = dat(b'iTST', b'\xff\xff\x02\x00')
         self.assertEqual(F.compute_checksum(buf), 0xFFFD)
+
+    def test_single_fold_like_the_device(self):
+        # 0xFFFF + 0xFFFF + 0x0001 = 0x1FFFF. One fold: 0xFFFF + 1 = 0x10000,
+        # low 16 bits 0x0000, ~ = 0xFFFF. RFC 1071 would fold again (0x0001,
+        # ~ = 0xFFFE). The MPS-10 writes and expects the one-fold value; files
+        # carrying the RFC value were refused with "Import Error" on import.
+        buf = dat(b'iTST', b'\xff\xff\xff\xff\x01\x00')
+        self.assertEqual(F.compute_checksum(buf), 0xFFFF)
+        self.assertFalse(F.verify_checksum(dat(b'iTST', b'\xff\xff\xff\xff\x01\x00',
+                                               checksum=0xFFFE)))
 
     def test_odd_length_padded(self):
         buf = dat(b'iTST', b'\x01\x02\x03')

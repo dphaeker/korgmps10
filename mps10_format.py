@@ -341,10 +341,16 @@ def is_valid(buf, kind, index):
     return get_field(buf, record_offset(kind, index) + flag_off, "u8") == 0x00
 
 # --- Checksum ---
-# The 16-bit value at header 0x10 is the RFC 1071 "Internet checksum" of the
-# payload: the one's-complement of the one's-complement sum of the payload read
-# as little-endian 16-bit words (end-around carry; an odd final byte is padded
-# with 0x00). The payload is everything after the 512-byte header; its length
+# The 16-bit value at header 0x10 is an Internet-style (RFC 1071) checksum of
+# the payload read as little-endian 16-bit words (an odd final byte is padded
+# with 0x00), with one quirk: the MPS-10 folds the carry back ONCE, not until
+# no carry is left. Sum all words, fold once ((s & 0xFFFF) + (s >> 16)), keep
+# the low 16 bits and invert. When that single fold itself carries, the device
+# value is 1 higher than the textbook RFC 1071 value. This was found from
+# device-made files (Zserww 7FEF, Zser34 E275, where RFC 1071 gives 7FEE and
+# E274) and confirmed by the import bisect: of 26 test banks, every one that
+# imported had one-fold checksums and every one that failed ("Import Error")
+# had at least one file carrying the RFC 1071 value instead. The payload is everything after the 512-byte header; its length
 # is the u32 at header 0x04. Bytes 0x12-0x13 stay 0x00. Verified against every
 # device-made .dat in two All User Data exports (kit, instrument, sample, both
 # categories, global, recorder, startup_param, LOOPER/user_looper).
@@ -369,8 +375,7 @@ def compute_checksum(buf):
     if len(p) % 2:
         p += b'\0'
     s = sum(struct.unpack('<%dH' % (len(p) // 2), p))
-    while s >> 16:
-        s = (s & 0xFFFF) + (s >> 16)
+    s = (s & 0xFFFF) + (s >> 16)     # one fold only, like the device
     return ~s & 0xFFFF
 
 
@@ -467,13 +472,6 @@ def device_fixups(kind, buf):
             changed = True
         n += changed
     return n
-
-
-# All User Data import fails ("Import Error") once the bank's SAMPLE/ WAVs
-# total more than about 40 MiB: 41.0 MB imported, 42.1 MB and 43.8 MB of
-# device-made samples did not (tested on the device, system 2.x, with
-# 28 GB free). The exact limit is between those two sizes.
-IMPORT_SAMPLE_LIMIT = 40 * 1024 * 1024
 
 
 def _init_osc(buf, o, osc_base, level=100):

@@ -135,13 +135,6 @@ class TestUsb(UsbCase):
         self.assertEqual(F.get_field(data, o + 38, 'u16'), 1)
         self.assertEqual(F.get_field(data, o + 40, 'u16'), 13500)
 
-    def test_plan_warns_over_import_limit(self):
-        self.assertNotIn('Import Error',
-                         ' '.join(U.plan(self.bank, self.drive, 'X')['warnings']))
-        with mock.patch.object(F, 'IMPORT_SAMPLE_LIMIT', 100):
-            w = ' '.join(U.plan(self.bank, self.drive, 'X')['warnings'])
-        self.assertIn('Import Error', w)
-
     def test_plan_warnings(self):
         empty = os.path.join(self.tmp, 'BLANK')
         os.makedirs(empty)

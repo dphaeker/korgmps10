@@ -161,12 +161,6 @@ def plan(bank, root, name):
     wav_bytes = sum(os.path.getsize(s) for s, r in files
                     if r.upper().endswith('.WAV'))
     info['wav_bytes'] = wav_bytes
-    if wav_bytes > F.IMPORT_SAMPLE_LIMIT:
-        w.append('The samples total %s. The MPS-10 refuses to import an All '
-                 'User Data set with more than about %s of samples ("Import '
-                 'Error"). Import the WAVs with UTILITY > Import & Export > '
-                 'SAMPLE instead, or use fewer samples.'
-                 % (human(wav_bytes), human(F.IMPORT_SAMPLE_LIMIT)))
     if not info['formatted']:
         w.append('No MPS_10 folder on this drive yet. The manual says to '
                  'format the drive on the MPS-10 first; the folders will be '
