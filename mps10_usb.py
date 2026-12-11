@@ -6,7 +6,10 @@ The MPS-10 (system 2.x) writes and reads "All User Data" sets here:
     <drive>/MPS_10/ALL_DATA2/<Name>/
         user_kit.dat  user_instrument.dat  user_sample.dat  user_global.dat
         user_instcategory.dat  user_samplecategory.dat  user_recorder.dat
-        startup_param.dat  LOOPER/...  SAMPLE/0000.WAV ...
+        startup_param.dat  LOOPER/TRACK/  SAMPLE/0000.WAV ...
+
+LOOPER/TRACK/ is created even when empty, as the device does: a set without
+it got "Import Error" on the device.
 
 (The owner's manual says ``ALL_DATA``; the folders the device itself wrote
 on dave's drive are ``ALL_DATA2`` and ``UTILITY2``, so that is what is used.)
@@ -23,6 +26,7 @@ import shutil
 import string
 import sys
 
+import mps10_bank as MBK
 import mps10_format as F
 import mps10_settings as S
 
@@ -94,6 +98,19 @@ def existing_banks(root):
                       os.path.isdir(os.path.join(d, n)))
     except OSError:
         return []
+
+
+def bank_subdirs(bank):
+    """Relative paths of every folder in the bank (empty ones too), minus
+    the editor's backups and hidden folders."""
+    skip_dirs = {S.backup_subdir()}
+    out = []
+    for root, dirs, _files in os.walk(bank.path):
+        rel = os.path.relpath(root, bank.path)
+        dirs[:] = sorted(d for d in dirs if not d.startswith('.')
+                         and not (rel == '.' and d in skip_dirs))
+        out.extend(os.path.normpath(os.path.join(rel, d)) for d in dirs)
+    return out
 
 
 def bank_files(bank):
@@ -192,11 +209,15 @@ def export(bank, root, name, progress=None):
         shutil.copyfile(src, dst)              # data only: no Mac metadata
         if progress and (i % 10 == 0 or i == total - 1):
             progress(i + 1, total)
+    for rel in bank_subdirs(bank):              # empty folders too
+        os.makedirs(os.path.join(dest, rel), exist_ok=True)
     os.makedirs(os.path.join(dest, S.sample_subdir()), exist_ok=True)
+    MBK.ensure_device_dirs(dest)                # LOOPER/TRACK, SAMPLE
     for kind, buf in bank.buf.items():
         if buf is None:
             continue
         out = bytearray(buf)
+        F.device_fixups(kind, out)
         F.recompute_checksum(out)
         with open(os.path.join(dest, bank.FILES[kind]), 'wb') as fh:
             fh.write(out)
