@@ -9,7 +9,9 @@ knob.
 
 ![Front-panel editor](docs/editor_pad_edit.png)
 
-It can also build INSTs and kits straight from WAV files: **New INST from
+Click a pad to hear it (user INSTs, through the computer's own audio
+player); STOP ALL at the lower right stops loops. It can also build INSTs
+and kits straight from WAV files: **New INST from
 WAVs…** turns 1-16 files into one INST (velocity layers and round robins
 detected from the names), and **Import a folder…** turns a whole drum library
 into INSTs and kits laid out like the preset kits. See the guide.

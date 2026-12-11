@@ -42,6 +42,7 @@ import mps10_backup as MB
 import mps10_settings as S
 from mps10_bank import Bank
 import mps10_import as MI
+import mps10_audio as A
 
 try:
     import mps10_presets as P
@@ -2062,6 +2063,15 @@ class App(tk.Tk):
         self.page = None
         self._flash_job = None
         self.status_var = tk.StringVar(value='')
+        self.prefs = dict(A.DEFAULTS)
+        for k in A.DEFAULTS:
+            v = S.get(k)
+            if v is not None:
+                self.prefs[k] = v
+        self.player = A.Player()
+        self.rr_counter = {}
+        self._poll_job = None
+        self._build_menu()
         self._build_toolbar()
         self._build_unit()
         tk.Label(self, textvariable=self.status_var, anchor='w', bg='#0c0c0d',
@@ -2085,14 +2095,83 @@ class App(tk.Tk):
         self.path_var = tk.StringVar(value='')
         tk.Label(tb, textvariable=self.path_var, bg='#0c0c0d', fg='#8a8a92',
                  font=(FONT, 10)).pack(side='left', padx=6)
-        for text, cmd in (('Revert', self.revert), ('Save copy...',
-                                                    self.save_copy),
-                          ('Write (save)', self.save),
-                          ('Open bank...', self.browse)):
-            lab = tk.Label(tb, text=text, bg='#26262b', fg='#e0e0e4',
-                           font=(FONT, 10), padx=10, pady=3, cursor='hand2')
-            lab.pack(side='right', padx=3, pady=4)
-            lab.bind('<Button-1>', lambda e, c=cmd: c())
+        self.sound_var = tk.StringVar(value='')
+        tk.Label(tb, textvariable=self.sound_var, bg='#0c0c0d', fg='#8a8a92',
+                 font=(FONT, 10), padx=10).pack(side='right', pady=4)
+        self._update_sound_label()
+
+    def _build_menu(self):
+        mod = 'Command' if sys.platform == 'darwin' else 'Control'
+        acc = 'Cmd' if sys.platform == 'darwin' else 'Ctrl'
+        mb = tk.Menu(self)
+        fm = tk.Menu(mb, tearoff=0)
+        fm.add_command(label='Open bank...', command=self.browse,
+                       accelerator='%s+O' % acc)
+        fm.add_command(label='Write (save to bank)', command=self.save,
+                       accelerator='%s+S' % acc)
+        fm.add_command(label='Save copy to folder...', command=self.save_copy)
+        fm.add_command(label='Revert unsaved edits', command=self.revert)
+        fm.add_command(label='Backup now', command=self.backup_now)
+        fm.add_separator()
+        fm.add_command(label='Import WAV...', command=self.import_wav)
+        fm.add_command(label='New INST from WAVs...',
+                       command=self.new_inst_from_wavs)
+        fm.add_command(label='Import WAV folder (INSTs + kits)...',
+                       command=self.import_folder)
+        fm.add_separator()
+        fm.add_command(label='Classic list editor', command=self.open_classic)
+        fm.add_separator()
+        fm.add_command(label='Quit', command=self._on_close,
+                       accelerator='%s+Q' % acc)
+        mb.add_cascade(label='File', menu=fm)
+
+        sm = tk.Menu(mb, tearoff=0)
+        self.v_audio = tk.BooleanVar(value=bool(self.prefs['audio_on']))
+        sm.add_checkbutton(label='Play pads when clicked',
+                           variable=self.v_audio,
+                           command=lambda: self.set_pref(
+                               'audio_on', self.v_audio.get()))
+        vm = tk.Menu(sm, tearoff=0)
+        self.v_vel = tk.StringVar(value=self._vel_key())
+        vm.add_radiobutton(label='From where you click (bottom soft, top '
+                           'loud)', variable=self.v_vel, value='position',
+                           command=lambda: self.set_click_velocity('position'))
+        vm.add_separator()
+        for v in (127, 100, 80, 64, 40, 20):
+            vm.add_radiobutton(label='Fixed %d' % v, variable=self.v_vel,
+                               value=str(v),
+                               command=lambda v=v: self.set_click_velocity(v))
+        vm.add_command(label='Fixed, other value...',
+                       command=self.ask_click_velocity)
+        sm.add_cascade(label='Click velocity', menu=vm)
+        self.v_padfix = tk.BooleanVar(
+            value=bool(self.prefs['use_pad_fixed_velocity']))
+        sm.add_checkbutton(label="Use the pad's Fixed Velocity when it is set",
+                           variable=self.v_padfix,
+                           command=lambda: self.set_pref(
+                               'use_pad_fixed_velocity', self.v_padfix.get()))
+        self.v_rr = tk.BooleanVar(value=bool(self.prefs['round_robin']))
+        sm.add_checkbutton(label='Cycle round robins', variable=self.v_rr,
+                           command=lambda: self.set_pref(
+                               'round_robin', self.v_rr.get()))
+        om = tk.Menu(sm, tearoff=0)
+        self.v_vol = tk.IntVar(value=int(self.prefs['volume']))
+        for v in (100, 80, 60, 40, 20):
+            om.add_radiobutton(label='%d%%' % v, variable=self.v_vol, value=v,
+                               command=lambda v=v: self.set_pref('volume', v))
+        sm.add_cascade(label='Volume', menu=om)
+        sm.add_separator()
+        sm.add_command(label='Stop all sounds', command=self.stop_all,
+                       accelerator='Space')
+        sm.add_command(label='Audio player: %s' % self.player.describe(),
+                       state='disabled')
+        mb.add_cascade(label='Settings', menu=sm)
+        self.config(menu=mb)
+        self.menubar = mb
+        self.bind('<%s-o>' % mod, lambda e: self.browse())
+        self.bind('<%s-q>' % mod, lambda e: self._on_close())
+        if mod == 'Command':
+            self.bind('<Command-s>', lambda e: self.save())
 
     def _build_unit(self):
         c = tk.Canvas(self, width=WIN_W, height=UNIT_H, bg=BODY,
@@ -2105,7 +2184,8 @@ class App(tk.Tk):
                            width=2)
         for p, (x0, y0, x1, y1) in self.rects.items():
             tag = 'pad%d' % p
-            c.tag_bind(tag, '<Button-1>', lambda e, p=p: self.click_pad(p))
+            c.tag_bind(tag, '<Button-1>',
+                       lambda e, p=p: self.click_pad(p, e))
             c.tag_bind(tag, '<Double-Button-1>',
                        lambda e, p=p: self.pad_to_inst(p))
         c.create_text(18, self.rects[14][1] - 8, anchor='w',
@@ -2115,7 +2195,29 @@ class App(tk.Tk):
         c.create_text(rx + 6, self.rects[12][1] - 8, anchor='w',
                       text='EXTERNAL INPUTS', fill='#6a6a72',
                       font=(FONT, 8, 'bold'))
+        self._build_stop_button()
         self._build_panel()
+
+    def _build_stop_button(self):
+        """STOP ALL at the lower right, mirroring the pedal pad."""
+        c = self.unit
+        x0, x1 = self.rects[12][0], self.rects[13][2]
+        y0 = self.rects[14][1]
+        y1 = self.rects[14][3]
+        tag = 'stopall'
+        c.create_rectangle(x0, y0, x1, y1, fill='#2b1a1c', outline='#0b0b0c',
+                           width=2, tags=tag)
+        cx = (x0 + x1) / 2.0
+        c.create_text(cx, (y0 + y1) / 2.0 - 3, text='■  STOP ALL',
+                      fill='#f0f0f3', font=(FONT, 13, 'bold'), tags=tag)
+        self.stop_led = c.create_rectangle(cx - 60, y1 - 9, cx + 60, y1 - 4,
+                                           fill=LED_OFF, outline='',
+                                           tags=tag)
+        c.create_text(x1 - 8, y0 + 8, anchor='ne', text='Space',
+                      fill='#8a6a6e', font=(FONT, 8, 'bold'), tags=tag)
+        c.tag_bind(tag, '<Button-1>', lambda e: self.stop_all())
+        c.tag_bind(tag, '<Enter>', lambda e: c.configure(cursor='hand2'))
+        c.tag_bind(tag, '<Leave>', lambda e: c.configure(cursor=''))
 
     def _build_panel(self):
         pf = tk.Frame(self.unit, bg=PANEL, width=PANEL_W, height=PANEL_H,
@@ -2198,12 +2300,13 @@ class App(tk.Tk):
         self.bind('<Prior>', guard(lambda e: self.step_record(-1)))
         self.bind('<Next>', guard(lambda e: self.step_record(1)))
         self.bind('<Control-s>', lambda e: self.save())
+        self.bind('<space>', guard(lambda e: self.stop_all()))
         self.bind('<Command-s>', lambda e: self.save())
 
     # ---- bank ------------------------------------------------------------
     def _ask_for_bank(self):
         self.flash('Open a bank folder: MPS_10/ALL_DATA2/<name> on the USB '
-                   'stick (Open bank... at the top right).', ms=0)
+                   'stick (File > Open bank...).', ms=0)
 
     def load_bank(self, path):
         if not os.path.isdir(path):
@@ -2392,9 +2495,10 @@ class App(tk.Tk):
                               justify='center', tags=tag)
         c.tag_raise('pads')
 
-    def click_pad(self, p):
+    def click_pad(self, p, event=None):
         if self.bank is None:
             return
+        vel = self.click_velocity(p, event)
         self.pad_idx = p
         if self.mode == 'kit':
             self.page_idx['kit'] = 2                      # PAD EDIT
@@ -2402,6 +2506,143 @@ class App(tk.Tk):
             self._follow_pad()
         self.redraw_pads()
         self.render_lcd()
+        self.play_pad(p, vel)
+
+    # ---- sound ---------------------------------------------------------
+    def _vel_key(self):
+        if self.prefs['click_velocity_mode'] == 'position':
+            return 'position'
+        return str(int(self.prefs['click_velocity']))
+
+    def _update_sound_label(self):
+        if not hasattr(self, 'sound_var'):
+            return
+        if not self.prefs['audio_on']:
+            txt = 'Sound off'
+        elif not self.player.available:
+            txt = 'No audio player found'
+        elif self.prefs['click_velocity_mode'] == 'position':
+            txt = 'Click velocity: by position   Volume %d%%' % \
+                self.prefs['volume']
+        else:
+            txt = 'Click velocity %d   Volume %d%%' % (
+                self.prefs['click_velocity'], self.prefs['volume'])
+        self.sound_var.set(txt)
+
+    def save_prefs(self, updates):
+        S.save(updates)
+
+    def set_pref(self, key, value):
+        self.prefs[key] = value
+        self.save_prefs({key: value})
+        if key == 'audio_on' and not value:
+            self.stop_all()
+        self._update_sound_label()
+
+    def set_click_velocity(self, v):
+        if v == 'position':
+            self.prefs['click_velocity_mode'] = 'position'
+        else:
+            self.prefs['click_velocity_mode'] = 'fixed'
+            self.prefs['click_velocity'] = clamp(int(v), 1, 127)
+        self.save_prefs({'click_velocity_mode':
+                         self.prefs['click_velocity_mode'],
+                         'click_velocity': self.prefs['click_velocity']})
+        if hasattr(self, 'v_vel'):
+            self.v_vel.set(self._vel_key())
+        self._update_sound_label()
+
+    def ask_click_velocity(self):
+        v = simpledialog.askinteger('Click velocity', 'Velocity for pad '
+                                    'clicks (1-127):', minvalue=1,
+                                    maxvalue=127, parent=self,
+                                    initialvalue=self.prefs['click_velocity'])
+        if v:
+            self.set_click_velocity(v)
+        else:
+            self.v_vel.set(self._vel_key())
+
+    def click_velocity(self, p, event=None):
+        """Velocity of a pad click: the pad's own Fixed Velocity when set
+        (and allowed), else by click height or the fixed setting."""
+        if self.prefs['use_pad_fixed_velocity'] and self.bank is not None \
+                and self.bank.is_loaded('kit'):
+            o = F.record_offset('kit', self.kit_idx) + 640 + 16 * p
+            fv = self.bank.buf['kit'][o + 14]
+            if 1 <= fv <= 127:
+                return fv
+        if self.prefs['click_velocity_mode'] == 'position' and \
+                event is not None:
+            x0, y0, x1, y1 = self.rects[p]
+            t = (y1 - event.y) / float(max(1, y1 - y0))
+            return clamp(int(round(1 + 126 * t)), 1, 127)
+        return clamp(int(self.prefs['click_velocity']), 1, 127)
+
+    def play_pad(self, p, velocity):
+        """Play what pad p plays at *velocity*. A pad that is looping
+        (Repeat INST) stops instead, like the device."""
+        if not self.prefs['audio_on'] or self.bank is None:
+            return []
+        if self.player.is_looping(p):
+            self.player.stop_pad(p)
+            self._update_stop_led()
+            return []
+        num = self.pad_inst_number(p)
+        kind = Bank.inst_kind(num)
+        if kind == 'off':
+            return []
+        if kind != 'user':
+            self.flash('%s plays a %s INST: those sounds live inside the '
+                       'MPS-10, so the editor cannot play them.'
+                       % (PAD_LONG[p], kind))
+            return []
+        if not self.player.available:
+            self.flash('No audio player found (afplay / paplay / aplay).')
+            return []
+        o = F.record_offset('kit', self.kit_idx) + 640 + 16 * p
+        pad_level = self.bank.buf['kit'][o + 4]
+        vs = A.voices(self.bank, num, velocity,
+                      self.rr_counter if self.prefs['round_robin'] else None,
+                      pad_level)
+        if not vs:
+            self.flash('%s: no WAV to play at velocity %d.'
+                       % (PAD_LONG[p], velocity))
+            return []
+        ib = self.bank.buf['instrument']
+        io = F.record_offset('instrument', num - F.INST_USER_BASE)
+        mono = any(ib[io + (F.OSC1_BASE, F.OSC2_BASE)[v[3]] + 1] == 1
+                   for v in vs)
+        if mono:
+            self.player.stop_pad(p)
+        vol = self.prefs['volume'] / 100.0
+        for path, gain, loop, osc, blk in vs:
+            self.player.play(path, gain * vol, pad=p, loop=loop)
+        self.flash('%s  vel %d  %s' % (PAD_LONG[p], velocity, '  +  '.join(
+            'OSC%d %s %s' % (v[3] + 1, 'ABCDEFGH'[v[4]],
+                             os.path.basename(v[0])) for v in vs)))
+        self._update_stop_led()
+        self._schedule_poll()
+        return vs
+
+    def stop_all(self):
+        self.player.stop_all()
+        self._update_stop_led()
+
+    def _update_stop_led(self):
+        if hasattr(self, 'stop_led'):
+            self.unit.itemconfigure(
+                self.stop_led, fill=LED_RED if self.player.playing else LED_OFF)
+
+    def _schedule_poll(self):
+        if self._poll_job is None:
+            self._poll_job = self.after(150, self._poll)
+
+    def _poll(self):
+        self._poll_job = None
+        busy = self.player.poll()
+        self._update_stop_led()
+        if busy:
+            self._schedule_poll()
 
     def pad_to_inst(self, p):
         if self.bank is None:
@@ -2641,7 +2882,7 @@ class App(tk.Tk):
         if self.bank is None:
             tk.Label(self.lcd, text='MPS-10', bg=LCD_BG, fg=LCD_FG,
                      font=F_LCD_BIG).pack(pady=(90, 4))
-            tk.Label(self.lcd, text='No bank loaded.\nUse "Open bank..." and '
+            tk.Label(self.lcd, text='No bank loaded.\nUse File > "Open bank..." and '
                      'pick a folder like\nMPS_10/ALL_DATA2/User01',
                      bg=LCD_BG, fg=LCD_DIM, font=F_LCD).pack()
             self.page = None
@@ -2689,6 +2930,10 @@ class App(tk.Tk):
                                        'You have unsaved changes. Quit anyway?',
                                        parent=self):
                 return
+        try:
+            self.player.stop_all()
+        except Exception:
+            pass
         self.destroy()
 
 

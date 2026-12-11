@@ -80,3 +80,27 @@ def backup_subdir():
 def sample_subdir():
     """Folder inside a bank that holds the sample .WAV files."""
     return get('sample_subdir')
+
+def save(updates):
+    """Merge *updates* into settings.json (created if missing) and the
+    cache. Used for editor preferences such as the pad sound settings.
+    Returns True when the file was written."""
+    global _cache
+    data = {}
+    if os.path.exists(SETTINGS_PATH):
+        try:
+            with open(SETTINGS_PATH, 'r', encoding='utf-8') as fh:
+                data = json.load(fh)
+            if not isinstance(data, dict):
+                data = {}
+        except (OSError, ValueError):
+            data = {}
+    data.update(updates)
+    load().update(updates)
+    try:
+        with open(SETTINGS_PATH, 'w', encoding='utf-8') as fh:
+            json.dump(data, fh, indent=2, sort_keys=True)
+            fh.write('\n')
+        return True
+    except OSError:
+        return False
