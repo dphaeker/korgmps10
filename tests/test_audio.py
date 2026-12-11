@@ -203,8 +203,8 @@ class TestPadSoundGui(AudioCase):
         self.assertIn('Sound off', app.sound_var.get())
 
     def test_menus(self):
-        labels = [self.app.menubar.entrycget(i, 'label') for i in (1, 2)]
-        self.assertEqual(labels, ['File', 'Settings'])
+        labels = [self.app.menubar.entrycget(i, 'label') for i in (1, 2, 3)]
+        self.assertEqual(labels, ['File', 'Edit', 'Settings'])
 
 
 if __name__ == '__main__':
