@@ -75,8 +75,10 @@ class TestCreateSampleRecord(unittest.TestCase):
         idx = F.find_free_slot(self.buf, 'sample')
         F.create_sample_record(self.buf, idx, 'X', frames=10)
         o = F.record_offset('sample', idx)
-        # bytes 44..63 (reserved) must be zero after creation
-        self.assertEqual(bytes(self.buf[o + 44:o + 64]), b'\x00' * 20)
+        # bytes 44..63 match a device-made record: all 0 except byte 48 = 100
+        want = bytearray(20)
+        want[F.SAMPLE_BYTE48 - 44] = 100
+        self.assertEqual(bytes(self.buf[o + 44:o + 64]), bytes(want))
 
 
 class TestCreateInstrumentRecord(unittest.TestCase):

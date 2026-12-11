@@ -425,7 +425,31 @@ def create_sample_record(buf, idx, name, frames,
     set_field(buf, o + 40, 'u16', bpm)
     buf[o + 42] = category
     buf[o + 43] = 0                                      # Flag: valid
+    buf[o + SAMPLE_BYTE48] = 100                         # as the device writes
     return idx
+
+
+# Byte 48 of a sample record is not in the MIDI spec (the SysEx record ends at
+# 47) but the MPS-10 writes 100 there in every record it makes, valid or
+# empty. Records with 0 there were only ever written by older versions of this
+# editor.
+SAMPLE_BYTE48 = 48
+
+
+def device_fixups(kind, buf):
+    """Bring records written by older editor versions in line with what
+    the device writes. Returns the number of records changed."""
+    if kind != 'sample':
+        return 0
+    n = 0
+    for i in range(RECORD_COUNT['sample']):
+        o = record_offset('sample', i)
+        if o + RECORD_SIZE['sample'] > len(buf):
+            break
+        if buf[o + 43] == 0x00 and buf[o + SAMPLE_BYTE48] == 0:
+            buf[o + SAMPLE_BYTE48] = 100
+            n += 1
+    return n
 
 
 def _init_osc(buf, o, osc_base, level=100):

@@ -100,6 +100,29 @@ class TestUsb(UsbCase):
                                                      '9999.WAV')))
         self.assertFalse(os.path.exists(os.path.join(dest, '._junk')))
 
+    def test_export_keeps_empty_folders(self):
+        os.makedirs(os.path.join(self.dir, 'EXTRA', 'EMPTY'))
+        dest = U.export(self.bank, self.drive, 'User04')
+        for d in (('LOOPER', 'TRACK'), ('EXTRA', 'EMPTY'), ('SAMPLE',)):
+            self.assertTrue(os.path.isdir(os.path.join(dest, *d)), d)
+
+    def test_export_creates_track_folder_when_bank_lacks_it(self):
+        os.rmdir(os.path.join(self.dir, 'LOOPER', 'TRACK'))
+        dest = U.export(self.bank, self.drive, 'User05')
+        self.assertTrue(os.path.isdir(os.path.join(dest, 'LOOPER', 'TRACK')))
+        copy = os.path.join(self.tmp, 'copy2')
+        self.bank.save_copy(copy)
+        self.assertTrue(os.path.isdir(os.path.join(copy, 'LOOPER', 'TRACK')))
+
+    def test_export_fixes_old_sample_records(self):
+        sb = self.bank.buf['sample']
+        o = F.record_offset('sample', 1)
+        sb[o + F.SAMPLE_BYTE48] = 0          # as older versions wrote it
+        dest = U.export(self.bank, self.drive, 'User06')
+        data = open(os.path.join(dest, 'user_sample.dat'), 'rb').read()
+        self.assertEqual(data[o + F.SAMPLE_BYTE48], 100)
+        self.assertTrue(F.verify_checksum(data))
+
     def test_plan_warnings(self):
         empty = os.path.join(self.tmp, 'BLANK')
         os.makedirs(empty)

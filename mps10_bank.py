@@ -21,6 +21,18 @@ except Exception:                       # generated data is optional
     P = None
 
 
+# Folders the MPS-10 puts in every "All User Data" set, even when empty. A set
+# written without LOOPER/TRACK got "Import Error" on the device (the most
+# likely cause), and an empty folder is easy to lose when copying, so exports
+# always recreate them.
+DEVICE_DIRS = ('SAMPLE', os.path.join('LOOPER', 'TRACK'))
+
+
+def ensure_device_dirs(bank_dir):
+    for d in DEVICE_DIRS:
+        os.makedirs(os.path.join(bank_dir, d), exist_ok=True)
+
+
 class Bank:
     """Holds a user bank in memory as bytearrays with dirty tracking."""
 
@@ -171,6 +183,7 @@ class Bank:
         else:
             bpath = None
         out = self.buf[kind]
+        F.device_fixups(kind, out)
         cs = F.recompute_checksum(out)
         note = 'checksum recomputed (0x%04X)' % cs
         with open(src, 'wb') as fh:
@@ -211,6 +224,7 @@ class Bank:
                 rel = os.path.relpath(root, self.path)
                 dirs[:] = [d for d in dirs if not d.startswith('.') and
                            not (rel == '.' and d == S.backup_subdir())]
+                os.makedirs(os.path.join(dest_dir, rel), exist_ok=True)
                 for fn in files:
                     if fn.startswith('.') or (rel == '.' and fn in own):
                         continue
@@ -221,11 +235,14 @@ class Bank:
                         continue
                     os.makedirs(os.path.dirname(dst), exist_ok=True)
                     shutil.copyfile(src, dst)      # data only, no Mac xattrs
+        if with_files:
+            ensure_device_dirs(dest_dir)
         for kind in self.buf:
             if self.buf[kind] is None:
                 continue
             fn = self.FILES[kind]
             out = bytearray(self.buf[kind])
+            F.device_fixups(kind, out)
             F.recompute_checksum(out)
             with open(os.path.join(dest_dir, fn), 'wb') as fh:
                 fh.write(out)
