@@ -2334,12 +2334,33 @@ MODE_LABELS = [('kit', 'KIT'), ('inst', 'INST'), ('sample', 'SAMPLE'),
 
 # ------------------------------------------------------------ side panels --
 LIB_W = 310          # left library panel
-INSP_W = 492         # right inspector panel
+INSP_W = 492         # width of one inspector section
+INSP_H = 340         # default height of the bottom inspector
 PANEL_BG = '#101114'
 # Right click is Button-2 in Tk on macOS, Button-3 elsewhere; Control-click
 # is the one-button Mac habit.
 RIGHT_CLICK = (('<Button-2>', '<Control-Button-1>') if sys.platform ==
                'darwin' else ('<Button-3>',))
+
+
+def _wheel_scroll(canvas):
+    """Mouse wheel scrolls *canvas* up/down, Shift+wheel sideways."""
+    def go(e, horiz):
+        d = e.delta
+        if d == 0:
+            return
+        step = -1 if d > 0 else 1
+        if sys.platform != 'darwin' and abs(d) >= 120:
+            step = int(-d / 120)
+        (canvas.xview_scroll if horiz else canvas.yview_scroll)(step, 'units')
+    canvas.bind('<MouseWheel>', lambda e: go(e, False))
+    canvas.bind('<Shift-MouseWheel>', lambda e: go(e, True))
+    canvas.bind('<Button-4>', lambda e: canvas.yview_scroll(-1, 'units'))
+    canvas.bind('<Button-5>', lambda e: canvas.yview_scroll(1, 'units'))
+    canvas.bind('<Shift-Button-4>', lambda e: canvas.xview_scroll(-1,
+                                                                  'units'))
+    canvas.bind('<Shift-Button-5>', lambda e: canvas.xview_scroll(1,
+                                                                  'units'))
 
 
 class _Tabs(tk.Frame):
@@ -2879,28 +2900,35 @@ class LibraryPanel(tk.Frame):
 
 
 class InspectorPanel(tk.Frame):
-    """Right panel: the selected pad, its INST's velocity curve and block
-    layout, and the kit's effects, all at once (no EDIT/EXIT paging). The
-    sections are the LCD pages themselves, so editing works the same."""
+    """Bottom panel: the selected pad, its INST's velocity curve and block
+    layout, and the kit's effects side by side, all at once (no EDIT/EXIT
+    paging). The sections are the LCD pages themselves, so editing works the
+    same. Scrolls sideways (and down) when the window is small."""
 
     SECTIONS = (('PAD', 'PadEditPage'), ('VELOCITY', 'VelocityPage'),
                 ('LAYOUT', 'BlockLayoutPage'))
 
     def __init__(self, app):
-        super().__init__(app.main, bg=PANEL_BG, width=INSP_W)
+        super().__init__(app.right, bg=PANEL_BG, height=INSP_H)
         self.app = app
-        self.pack_propagate(False)
         self.pages = []
         self.head = tk.Label(self, text='', bg=PANEL_BG, fg=LCD_FG,
                              font=F_LCD_B, anchor='w', justify='left')
-        self.head.pack(fill='x', padx=8, pady=(6, 2))
+        self.head.pack(fill='x', padx=8, pady=(4, 0))
         wrap = tk.Frame(self, bg=PANEL_BG)
         wrap.pack(fill='both', expand=True)
-        self.canvas = tk.Canvas(wrap, bg=PANEL_BG, highlightthickness=0)
-        sb = tk.Scrollbar(wrap, command=self.canvas.yview, width=8)
-        self.canvas.configure(yscrollcommand=sb.set)
-        sb.pack(side='right', fill='y')
-        self.canvas.pack(side='left', fill='both', expand=True)
+        self.canvas = tk.Canvas(wrap, bg=PANEL_BG, highlightthickness=0,
+                                height=40)
+        sy = tk.Scrollbar(wrap, command=self.canvas.yview, width=10)
+        sx = tk.Scrollbar(wrap, command=self.canvas.xview, width=10,
+                          orient='horizontal')
+        self.canvas.configure(yscrollcommand=sy.set, xscrollcommand=sx.set)
+        self.canvas.grid(row=0, column=0, sticky='nsew')
+        sy.grid(row=0, column=1, sticky='ns')
+        sx.grid(row=1, column=0, sticky='ew')
+        wrap.rowconfigure(0, weight=1)
+        wrap.columnconfigure(0, weight=1)
+        _wheel_scroll(self.canvas)
         self.inner = tk.Frame(self.canvas, bg=PANEL_BG)
         self.canvas.create_window(0, 0, window=self.inner, anchor='nw')
         self.inner.bind('<Configure>', lambda e: self.canvas.configure(
@@ -2915,7 +2943,7 @@ class InspectorPanel(tk.Frame):
             self.head.configure(text='')
             return
         num = app.pad_inst_number(app.pad_idx)
-        self.head.configure(text='U%03d %s  ·  %s\n%s' % (
+        self.head.configure(text='U%03d %s  ·  %s  ·  %s' % (
             app.kit_idx + 1, F.read_name(app.bank.buf['kit'], 'kit',
                                          app.kit_idx),
             PAD_LONG[app.pad_idx], app.bank.inst_label(num)))
@@ -2927,9 +2955,9 @@ class InspectorPanel(tk.Frame):
                 continue
             page = cls(app)
             box = tk.Frame(self.inner, bg=LCD_BG, highlightthickness=1,
-                           highlightbackground='#2a2d33')
-            box.pack(fill='x', padx=6, pady=4)
-            hdr = tk.Frame(box, bg=LCD_BG, height=24)
+                           highlightbackground='#2a2d33', width=INSP_W)
+            box.pack(side='left', anchor='n', padx=4, pady=4)
+            hdr = tk.Frame(box, bg=LCD_BG, height=24, width=INSP_W - 8)
             hdr.pack(fill='x')
             hdr.pack_propagate(False)
             tk.Label(hdr, text=title, bg=LCD_BG, fg=LCD_CYAN,
@@ -2950,8 +2978,9 @@ class InspectorPanel(tk.Frame):
                    'expansion': 'Expansion INSTs are not part of the bank.'}\
                 .get(Bank.inst_kind(num), '')
             tk.Label(self.inner, text=msg, bg=PANEL_BG, fg=LCD_DIM,
-                     font=F_LCD_S, wraplength=INSP_W - 30,
-                     justify='left').pack(fill='x', padx=10, pady=6)
+                     font=F_LCD_S, wraplength=260,
+                     justify='left').pack(side='left', anchor='n', padx=10,
+                                          pady=10)
         self._fx_summary()
 
     def _fx_summary(self):
@@ -2960,7 +2989,7 @@ class InspectorPanel(tk.Frame):
         o = F.record_offset('kit', app.kit_idx)
         box = tk.Frame(self.inner, bg=LCD_BG, highlightthickness=1,
                        highlightbackground='#2a2d33')
-        box.pack(fill='x', padx=6, pady=4)
+        box.pack(side='left', anchor='n', padx=4, pady=4)
         tk.Label(box, text='EFFECTS', bg=LCD_BG, fg=LCD_CYAN,
                  font=F_LCD_B).pack(anchor='w', padx=6)
         assign = dict(F.EQ_DEST).get(kb[o + 640 + 16 * app.pad_idx + 8], '?')
@@ -2994,8 +3023,8 @@ class App(tk.Tk):
         super().__init__()
         self.title('MPS-10 Editor')
         self.configure(bg=BODY)
-        self.geometry('%dx%d' % (WIN_W, WIN_H))
-        self.minsize(WIN_W, WIN_H)
+        self.minsize(640, 420)
+        self._sized = False
         self.bank = None
         self.mode = 'kit'
         self.page_idx = {m: 0 for m in MODES}
@@ -3019,13 +3048,19 @@ class App(tk.Tk):
         self.library = self.inspector = None
         self._build_menu()
         self._build_toolbar()
-        self.main = tk.Frame(self, bg=BODY)
-        self.main.pack(fill='both', expand=True)
-        self._build_unit()
-        self._build_side_panels()
+        # status bar first, so it keeps its place when the window shrinks
         tk.Label(self, textvariable=self.status_var, anchor='w', bg='#0c0c0d',
                  fg='#b8b8be', font=(FONT, 10), padx=8).pack(fill='x',
                                                             side='bottom')
+        # library | (unit over inspector); drag the dividers to resize
+        self.main = tk.PanedWindow(self, orient='horizontal', bg='#000000',
+                                   sashwidth=6, bd=0, sashrelief='flat')
+        self.main.pack(fill='both', expand=True)
+        self.right = tk.PanedWindow(self.main, orient='vertical',
+                                    bg='#000000', sashwidth=6, bd=0,
+                                    sashrelief='flat')
+        self._build_unit()
+        self._build_side_panels()
         self._bind_keys()
         path = bank_path or DEFAULT_BANK
         if path and os.path.isdir(path):
@@ -3143,24 +3178,33 @@ class App(tk.Tk):
         if lib is None:
             lib = sw >= WIN_W + LIB_W
         if ins is None:
-            ins = sw >= WIN_W + LIB_W + INSP_W
+            ins = True
         self.v_lib.set(bool(lib))
         self.v_insp.set(bool(ins))
         self.layout_panels()
 
     def layout_panels(self):
-        for w in (self.library, self.inspector, self.unit):
-            w.pack_forget()
-        width = WIN_W
+        """Library on the left, the unit with the inspector below it. The
+        dividers can be dragged; the window can be any size (the unit
+        scrolls when it does not fit)."""
+        for pw in (self.main, self.right):
+            for w in pw.panes():
+                pw.forget(w)
         if self.v_lib.get():
-            self.library.pack(side='left', fill='y')
-            width += LIB_W
-        self.unit.pack(side='left', fill='y')
+            self.main.add(self.library, width=LIB_W, minsize=200,
+                          stretch='never')
+        self.main.add(self.right, minsize=320, stretch='always')
+        self.right.add(self.unit_box, height=UNIT_H, minsize=160,
+                       stretch='always')
         if self.v_insp.get():
-            self.inspector.pack(side='left', fill='y')
-            width += INSP_W
-        self.minsize(width, WIN_H)
-        self.geometry('%dx%d' % (width, WIN_H))
+            self.right.add(self.inspector, height=INSP_H, minsize=120,
+                           stretch='always')
+        if not self._sized:
+            self._sized = True
+            sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+            w = WIN_W + 16 + (LIB_W + 6 if self.v_lib.get() else 0)
+            h = 64 + UNIT_H + (INSP_H + 6 if self.v_insp.get() else 0)
+            self.geometry('%dx%d' % (min(w, sw - 20), min(h, sh - 80)))
 
     def toggle_panel(self, which):
         var = self.v_lib if which == 'library' else self.v_insp
@@ -3287,7 +3331,8 @@ class App(tk.Tk):
             except tk.TclError:
                 continue
         if w is self.unit:
-            cx, cy = x - self.unit.winfo_rootx(), y - self.unit.winfo_rooty()
+            cx = self.unit.canvasx(x - self.unit.winfo_rootx())
+            cy = self.unit.canvasy(y - self.unit.winfo_rooty())
             for p, (x0, y0, x1, y1) in self.rects.items():
                 if x0 <= cx <= x1 and y0 <= cy <= y1:
                     return self._drop_on_pad(p, kind, raw)
@@ -3358,9 +3403,20 @@ class App(tk.Tk):
         return blk
 
     def _build_unit(self):
-        c = tk.Canvas(self.main, width=WIN_W, height=UNIT_H, bg=BODY,
-                      highlightthickness=0)
-        c.pack(fill='both', expand=True)
+        box = tk.Frame(self.right, bg=BODY)
+        self.unit_box = box
+        c = tk.Canvas(box, width=WIN_W, height=UNIT_H, bg=BODY,
+                      highlightthickness=0,
+                      scrollregion=(0, 0, WIN_W, UNIT_H))
+        sy = tk.Scrollbar(box, command=c.yview, width=12)
+        sx = tk.Scrollbar(box, command=c.xview, width=12, orient='horizontal')
+        c.configure(yscrollcommand=sy.set, xscrollcommand=sx.set)
+        c.grid(row=0, column=0, sticky='nsew')
+        sy.grid(row=0, column=1, sticky='ns')
+        sx.grid(row=1, column=0, sticky='ew')
+        box.rowconfigure(0, weight=1)
+        box.columnconfigure(0, weight=1)
+        _wheel_scroll(c)
         self.unit = c
         self.rects = pad_rects()
         # body outline
@@ -3748,7 +3804,10 @@ class App(tk.Tk):
         if self.prefs['click_velocity_mode'] == 'position' and \
                 event is not None:
             x0, y0, x1, y1 = self.rects[p]
-            t = (y1 - event.y) / float(max(1, y1 - y0))
+            ey = event.y
+            if getattr(event, 'widget', None) is self.unit:
+                ey = self.unit.canvasy(ey)
+            t = (y1 - ey) / float(max(1, y1 - y0))
             return clamp(int(round(1 + 126 * t)), 1, 127)
         return clamp(int(self.prefs['click_velocity']), 1, 127)
 
