@@ -242,13 +242,18 @@ Drag from any list:
 - a sample or WAV onto a block on the LAYOUT page (on the LCD or in the
   inspector): that block plays it.
 
-**Inspector (right).** The selected pad's PAD EDIT values, its INST's
-VELOCITY curve and Block LAYOUT, and the kit's effects, all at once with no
-EDIT/EXIT paging. They are the same pages as on the LCD, so dragging and
-editing work the same.
+**Inspector (bottom).** The selected pad's PAD EDIT values, its INST's
+VELOCITY curve and Block LAYOUT, and the kit's effects side by side under
+the unit, all at once with no EDIT/EXIT paging. They are the same pages as
+on the LCD, so dragging and editing work the same. Scroll sideways (scroll
+bar, or Shift + mouse wheel) to reach the sections that don't fit.
 
-**View** menu: show or hide either panel (remembered). On a screen narrower
-than about 2080 pixels the inspector starts hidden.
+**Resizing.** The window can be any size. Drag the dark dividers between
+the library, the unit and the inspector to give each more or less room.
+When the unit doesn't fit, it gets scroll bars (the mouse wheel scrolls it
+too).
+
+**View** menu: show or hide either panel (remembered).
 
 ### Deleting kits, INSTs and samples
 
@@ -433,7 +438,7 @@ writes it on every save.
    automatically before anything else.
 2. **Pick** a kit, INST or sample in the library on the left, or press a pad.
    Build new content with the WAV, folder or preset imports in the File menu.
-3. **Edit** on the LCD pages or in the inspector on the right. Changes go
+3. **Edit** on the LCD pages or in the inspector below the unit. Changes go
    straight into the in-memory bank and the status bar shows what's unsaved.
 4. **Check** the library details to see which WAV / INST each block and pad
    uses, and right-click to delete what you no longer need.

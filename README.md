@@ -16,8 +16,11 @@ directly on the `.dat` files of an "All User Data" export
   first. Details show where each item is used, and an "unused" filter finds
   leftovers. Right-click to go to, play or delete an item. A FILES tab browses
   WAVs on disk.
-- **Inspector panel (right).** The selected pad, its INST's velocity layers
-  and block layout, and the kit's effects together, without paging.
+- **Inspector panel (bottom).** The selected pad, its INST's velocity
+  layers and block layout, and the kit's effects side by side, without
+  paging.
+- **Resizable window.** Drag the dividers between the panels; the unit
+  scrolls when the window is small.
 - **Drag and drop.** Drag a sample, WAV file or INST onto a pad, a sample
   onto a layout block, velocity points on the velocity graph, and blocks
   around the layout grid.
