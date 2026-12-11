@@ -43,6 +43,7 @@ import mps10_settings as S
 from mps10_bank import Bank
 import mps10_import as MI
 import mps10_audio as A
+import mps10_usb as U
 
 try:
     import mps10_presets as P
@@ -824,6 +825,122 @@ class BatchImportDialog(_Dialog):
                 msg += '\n... and %d more' % (len(report) - 8)
         (messagebox.showwarning if err else messagebox.showinfo)(
             'Import folder', msg, parent=app)
+
+
+class UsbExportDialog(_Dialog):
+    """Save the bank to a USB flash drive as MPS_10/ALL_DATA2/<Name>/, the
+    layout the MPS-10 imports "All User Data" from."""
+
+    def __init__(self, app, drive=None):
+        super().__init__(app, 'Save to USB flash drive', 720, 380)
+        self.drives = U.find_drives()
+        first = drive or (self.drives[0][1] if self.drives else '')
+        self.root = tk.StringVar(value=first)
+        base = os.path.basename(app.bank.path.rstrip('/\\')) if app.bank \
+            else 'User01'
+        self.name = tk.StringVar(value=U.clean_bank_name(base) or 'User01')
+        r = self.row()
+        self.label(r, 'Drive', w=8)
+        self.entry(r, self.root, 40)
+        PanelButton(r, 'Browse...', self.browse, w=86, h=24, led=False,
+                    font=(FONT, 9)).pack(side='left', padx=4)
+        if self.drives:
+            r = self.row()
+            self.label(r, '', w=8)
+            for lab, path in self.drives[:5]:
+                PanelButton(r, lab[:14], lambda p=path: self.root.set(p),
+                            w=110, h=24, led=False, font=(FONT, 9)).pack(
+                                side='left', padx=(0, 4))
+        r = self.row()
+        self.label(r, 'Name', w=8)
+        self.entry(r, self.name, 18)
+        self.label(r, '(shown in the MPS-10\'s Import list)')
+        self.info = tk.Label(self, text='', bg=LCD_BG, fg=LCD_FG,
+                             font=F_LCD, justify='left', anchor='nw')
+        self.info.pack(fill='x', padx=12, pady=(10, 2))
+        self.warn = tk.Label(self, text='', bg=LCD_BG, fg=WARN, font=F_LCD_S,
+                             justify='left', anchor='nw', wraplength=680)
+        self.warn.pack(fill='x', padx=12)
+        tk.Label(self, text=self.STEPS, bg=LCD_BG, fg=LCD_DIM, font=F_LCD_S,
+                 justify='left', anchor='nw').pack(fill='x', padx=12,
+                                                   pady=(10, 0))
+        self.button('Cancel', self.destroy)
+        self.ok_btn = self.button('Save', self.run)
+        for v in (self.root, self.name):
+            v.trace_add('write', lambda *a: self.refresh())
+        self.refresh()
+        self.modal()
+
+    STEPS = ('On the MPS-10 afterwards: plug the drive in, then UTILITY > '
+             'Import & Export > All User Data >\nImport > Folder: pick the '
+             'name > Execute. Importing replaces ALL user data on the\n'
+             'MPS-10, so export the device\'s own data first if you want to '
+             'keep a copy.')
+
+    def browse(self):
+        d = filedialog.askdirectory(
+            title='Choose the USB flash drive',
+            initialdir='/Volumes' if os.path.isdir('/Volumes') else
+            os.path.expanduser('~'), parent=self)
+        if d:
+            self.root.set(U.drive_root(d))
+
+    def refresh(self):
+        root = U.drive_root(self.root.get()) if self.root.get() else ''
+        if not root:
+            self.info.configure(text='Choose the flash drive.')
+            self.warn.configure(text='')
+            return None
+        p = U.plan(self.app.bank, root, self.name.get())
+        text = ('Will write:  %s\n%d files (%d WAVs), %s.  Free on the '
+                'drive: %s' % (p['dest'] or '(name needed)', p['files'],
+                               p['wavs'], U.human(p['bytes']),
+                               U.human(p['free'])))
+        if self.app.bank.dirty:
+            text += '\nIncludes your unsaved edits.'
+        banks = U.existing_banks(root)
+        if banks:
+            text += '\nAlready on the drive: %s' % ', '.join(banks[:8])
+        self.info.configure(text=text)
+        self.warn.configure(text='\n'.join(p['warnings']))
+        self.status.configure(text='Folder layout: MPS_10 / ALL_DATA2 / '
+                              '<Name> (as the MPS-10 writes it)')
+        return p
+
+    def run(self):
+        p = self.refresh()
+        if not p or not p['name'] or not os.path.isdir(
+                U.drive_root(self.root.get())):
+            return
+        if p['free'] is not None and p['free'] < p['bytes']:
+            messagebox.showerror('Save to USB', 'Not enough free space on '
+                                 'the drive.', parent=self)
+            return
+        if p['exists'] and not messagebox.askyesno(
+                'Save to USB', '"%s" is already on the drive.\nReplace it?'
+                % p['name'], parent=self):
+            return
+        root = U.drive_root(self.root.get())
+        self.ok_btn.enabled = False
+        self.ok_btn.draw()
+
+        def prog(done, total):
+            self.status.configure(text='Copying %d of %d files...'
+                                  % (done, total))
+            self.update()
+        try:
+            dest = U.export(self.app.bank, root, p['name'], prog)
+        except (OSError, ValueError) as e:
+            messagebox.showerror('Save to USB', str(e), parent=self)
+            self.ok_btn.enabled = True
+            self.ok_btn.draw()
+            return
+        self.destroy()
+        self.app.flash('Saved to %s' % dest, 10000)
+        messagebox.showinfo('Save to USB', 'Saved "%s" to\n%s\n\n%s\n\n'
+                            'Eject the drive before you unplug it.'
+                            % (p['name'], dest, self.STEPS.replace('\n', ' ')),
+                            parent=self.app)
 
 
 class ParamList(tk.Frame):
@@ -1975,6 +2092,8 @@ class DataPage(Page):
                     fmt=lambda: 'open'),
               Param('Write to bank (WRITE)', 'action', action=app.save,
                     fmt=lambda: 'write'),
+              Param('Save to USB drive...', 'action', action=app.save_to_usb,
+                    fmt=lambda: 'save'),
               Param('Save copy to folder...', 'action', action=app.save_copy,
                     fmt=lambda: 'save'),
               Param('Import WAV folder...', 'action',
@@ -1989,9 +2108,9 @@ class DataPage(Page):
                                height=app.LCD_BODY_H - 84)
         self.plist.pack(fill='x')
         tk.Label(body, text='WRITE and "Save copy" recompute each .dat '
-                 'checksum, so the MPS-10\naccepts the files. "Save copy" '
-                 'is still the safest way to try\nan edit on the device '
-                 'before overwriting your bank.', bg=LCD_BG, fg=WARN,
+                 'checksum. "Save to USB drive"\nputs the bank in MPS_10/ALL_DATA2/'
+                 '<Name> on a flash drive,\nready for Import All User Data '
+                 'on the MPS-10.', bg=LCD_BG, fg=WARN,
                  font=(FONT, 9), justify='left').pack(anchor='w', padx=8,
                                                       pady=4)
 
@@ -2109,6 +2228,8 @@ class App(tk.Tk):
                        accelerator='%s+O' % acc)
         fm.add_command(label='Write (save to bank)', command=self.save,
                        accelerator='%s+S' % acc)
+        fm.add_command(label='Save to USB flash drive...',
+                       command=self.save_to_usb)
         fm.add_command(label='Save copy to folder...', command=self.save_copy)
         fm.add_command(label='Revert unsaved edits', command=self.revert)
         fm.add_command(label='Backup now', command=self.backup_now)
@@ -2770,6 +2891,11 @@ class App(tk.Tk):
         self.mode = 'inst'
         self.page_idx['inst'] = 0
         self.after_param_change(None, rebuild=True)
+
+    def save_to_usb(self, drive=None):
+        if self.bank is None:
+            return None
+        return UsbExportDialog(self, drive)
 
     def new_inst_from_wavs(self, paths=None):
         """Quick INST: pick 1-16 WAVs, preview the layout, create."""
