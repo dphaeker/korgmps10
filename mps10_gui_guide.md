@@ -1,6 +1,7 @@
 # MPS-10 Bank Editor — GUI Guide
 
-A Tkinter editor for the Korg MINIMA PD-10 (MPS-10) **"ALL DATA" user bank**,
+A Tkinter editor for the Korg MPS-10 **"ALL DATA" user bank**, laid out like
+the instrument's own front panel,
 exposing every documented editable parameter for **Samples, Instruments, Kits
 and Categories**. This guide explains the GUI, where the files live, and what
 we have reverse-engineered so far. For the full binary-format reference see
@@ -15,7 +16,8 @@ we have reverse-engineered so far. For the full binary-format reference see
 cp settings.example.json settings.json
 
 cd /path/to/korgmps10        # this project's folder
-python3 mps10_gui.py
+python3 mps10_gui.py            # front-panel editor (optionally: a bank folder)
+python3 mps10_gui_classic.py    # the older list/form editor
 ```
 
 No third-party packages — only the Python standard library (tkinter, struct,
@@ -25,7 +27,7 @@ so a restore point always exists on disk prior to any edit.
 Run the test suite any time:
 
 ```bash
-python3 tests/run_all.py        # 51 tests
+python3 tests/run_all.py        # GUI tests skip without tkinter / a display
 ```
 
 ---
@@ -36,7 +38,11 @@ python3 tests/run_all.py        # 51 tests
 
 | File | Purpose |
 |---|---|
-| `mps10_gui.py` | The GUI editor (this document's subject) |
+| `mps10_gui.py` | The front-panel editor (§3) |
+| `mps10_gui_classic.py` | The original list/form editor (§3b) |
+| `mps10_bank.py` | The in-memory bank (load, dirty tracking, save, WAV lookup, import) shared by both editors |
+| `mps10_presets.py` | Generated: effect type / parameter names and preset INST names |
+| `tools/gen_presets.py` | Regenerates `mps10_presets.py` from the Korg docs |
 | `mps10_format.py` | Data model: record layouts, namespaces, enums, typed `get_field`/`set_field`, record-creation helpers (`find_free_slot`, `create_sample_record`, `create_instrument_record`), the `recompute_checksum()` hook |
 | `mps10_backup.py` | Backup layer: snapshot all `.dat` files with a manifest + content hash |
 | `backup_bank.py` | Manual backup CLI (`--list`, `--force`) |
@@ -82,7 +88,71 @@ list). Created automatically on every GUI load (label `load`) and on demand via
 
 ---
 
-## 3. The window
+## 3. The front-panel editor (`mps10_gui.py`)
+
+![PAD EDIT](docs/editor_pad_edit.png)
+
+The window is laid out like the MPS-10 itself (owner's manual p.6-7 and the
+PAD EDIT screen on p.21):
+
+- **Pads.** The four thin CC pads (7-10) run across the top, pads 3-6 fill the
+  middle row and pads 1 and 2 sit in the bottom corners. The external trigger
+  inputs A-D and the pedal are next to them. Each pad shows the name of the
+  INST it plays. Its LED works like the device's: **magenta** = one-shot INST,
+  **cyan** = repeat INST, **green** = nothing assigned. The selected pad has a
+  light-blue border.
+- **LCD.** The screen in the middle copies the device's pages. The tabs along
+  its bottom are the pages of the current mode.
+- **MODE buttons** (KIT / INST / SAMPLE / UTILITY) switch mode; the lit one is
+  active.
+- **EDIT / EXIT** go into the edit pages and back to the top page. **WRITE**
+  saves (its LED lights when there are unsaved edits).
+- **KIT + / -** step through kits (in INST / SAMPLE mode: instruments /
+  samples).
+- **VALUE knob** changes the highlighted parameter; clicking it is ENTER.
+  **METRONOME knob** turns pages, as on the device. Drag a knob up/down or use
+  the mouse wheel over it.
+
+| Mode | Pages |
+|---|---|
+| KIT | TOP (kit list) · KIT (name, level, BPM base pad) · PAD (PAD EDIT: INST, level, pan, mode, pitch offset, IFX assign, plus decay / outputs / fixed velocity) · CC (transpose, note delay, CC effect, filter, which pads the CC pads control) · F.SW · PEDAL · EQ · IFX · MFX |
+| INST | INST (pad, INST, level, transpose, BPM refer, OSC2, category, OSC1/OSC2 level/tune/trigger/mono-poly) · VELOCITY (with the curve drawn) · LAYOUT (Block Layout grid) · BLOCK (Block Edit A-H) |
+| SAMPLE | SAMPLE (sample list, Import WAV) · EDIT (waveform with Start / Loop / End markers, name, BPM, beat, measure, category) |
+| UTILITY | DATA (open, write, save copy, revert, backup, open the classic editor) · INST CAT · SAMPLE CAT |
+
+**Mouse and keyboard**
+
+| Do this | To |
+|---|---|
+| click a pad | select it (in KIT mode it opens PAD EDIT for that pad) |
+| double-click a pad | edit the INST that pad plays (INST mode) |
+| click a parameter | move the green cursor to it |
+| double-click it / Enter / click VALUE | edit it: pick from a searchable list, toggle, or type a value |
+| VALUE knob, `+` / `-`, wheel over the highlighted value | change it (Shift = bigger steps) |
+| METRONOME knob, Left / Right, the tabs | change page |
+| Up / Down | move the cursor |
+| Page Up / Page Down | KIT - / KIT + |
+| Esc | EXIT |
+| Ctrl-S (Cmd-S on a Mac) | WRITE |
+
+**Names that come from the Korg docs.** Effect types and the names of their
+parameters (Insert FX / Main FX pages) come from `MPS10_MIDIFXimp.txt`. Preset
+INST names on the pads come from the preset-list PDF, in printed order; that
+order is *assumed* to be the INST number and is shown with a trailing `?`
+until it is confirmed on the device. Both are generated into `mps10_presets.py`
+by `tools/gen_presets.py`.
+
+**Things it does not do (yet):** play sounds, edit preset INSTs (they live in
+the device ROM), or fix the `.dat` checksum (see §7).
+
+## 3b. The classic list editor (`mps10_gui_classic.py`)
+
+The original editor is still there for checking raw values: one tab per record
+type, a record list on the left and every field in a form on the right. Open it
+from UTILITY / DATA or run `python3 mps10_gui_classic.py`. The rest of this
+section and §4-5 describe it.
+
+### The window
 
 ```
 ┌───────────────────────────────────────────────────────────────────┐

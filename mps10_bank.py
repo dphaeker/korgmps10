@@ -1,0 +1,288 @@
+"""
+mps10_bank.py — the in-memory MPS-10 "ALL DATA" bank (no GUI).
+
+Holds the five editable .dat files as bytearrays with dirty tracking, resolves
+samples to their WAV files, and saves with backups. Shared by the front-panel
+editor (mps10_gui.py) and the classic list editor (mps10_gui_classic.py).
+"""
+import glob
+import os
+import shutil
+import time
+import wave
+
+import mps10_format as F
+import mps10_backup as MB
+import mps10_settings as S
+
+try:
+    import mps10_presets as P
+except Exception:                       # generated data is optional
+    P = None
+
+
+class Bank:
+    """Holds a user bank in memory as bytearrays with dirty tracking."""
+
+    # kind -> filename (categories handled separately)
+    FILES = {
+        'sample': 'user_sample.dat',
+        'instrument': 'user_instrument.dat',
+        'kit': 'user_kit.dat',
+        'instcategory': 'user_instcategory.dat',
+        'samplecategory': 'user_samplecategory.dat',
+    }
+    # which "form kind" each buffer uses
+    FORM_KIND = {
+        'sample': 'sample', 'instrument': 'instrument', 'kit': 'kit',
+        'instcategory': 'category', 'samplecategory': 'category',
+    }
+
+    def __init__(self, path, backup_on_load=True):
+        self.path = path
+        self.buf = {}
+        self.dirty = set()
+        self.orig = {}
+        self.backup_path = None
+        self.load()
+        self.build_wav_map()
+        # Guarantee a restore point exists on disk BEFORE any edit.
+        if backup_on_load:
+            try:
+                self.backup_path = MB.create_backup(path, 'load')
+            except Exception:
+                self.backup_path = None
+
+    def load(self):
+        for kind, fn in self.FILES.items():
+            p = os.path.join(self.path, fn)
+            if os.path.exists(p):
+                data = open(p, 'rb').read()
+                self.buf[kind] = bytearray(data)
+                self.orig[kind] = bytearray(data)
+            else:
+                self.buf[kind] = None
+                self.orig[kind] = None
+        self.dirty = set()
+
+    def build_wav_map(self):
+        """frames -> wav filename, for resolving sample End Point to a WAV."""
+        self.wav_by_frames = {}
+        self.wav_files = []
+        d = os.path.join(self.path, S.sample_subdir())
+        for p in sorted(glob.glob(d + '/*.WAV') + glob.glob(d + '/*.wav')):
+            try:
+                w = wave.open(p)
+                fr = w.getnframes()
+                w.close()
+                self.wav_by_frames.setdefault(fr, []).append(os.path.basename(p))
+                self.wav_files.append(os.path.basename(p))
+            except Exception:
+                self.wav_files.append(os.path.basename(p))
+
+    def wav_for_sample(self, si):
+        """WAV filename for a user sample index (End-Point frame match), ''."""
+        if self.buf.get('sample') is None:
+            return ''
+        end = F.get_field(self.buf['sample'],
+                          F.record_offset('sample', si) + 28, 'u32')
+        c = self.wav_by_frames.get(end + 1)
+        if c:
+            return c[0]
+        return self.wav_files[si] if si < len(self.wav_files) else ''
+
+    def sample_label(self, sn):
+        """Display label for a sample number: the sample's own name for a
+        valid user sample (falling back to its WAV file, then a slot hint),
+        else a note that it is a preset/expansion or empty. '' for number 0."""
+        if not sn:
+            return ''
+        if F.SAMPLE_USER_BASE <= sn <= F.SAMPLE_USER_END:
+            si = sn - F.SAMPLE_USER_BASE
+            if self.buf.get('sample') is not None and \
+                    F.is_valid(self.buf['sample'], 'sample', si):
+                return (F.read_name(self.buf['sample'], 'sample', si) or
+                        self.wav_for_sample(si) or
+                        'sample #%d' % si)
+            return '(empty #%d)' % si
+        return 'preset #0x%04X' % sn
+
+    def sample_number_for_wav(self, path):
+        """Sample number of the user sample whose End Point matches this WAV's
+        frame count, or None when no sample record resolves to that file."""
+        if self.buf.get('sample') is None:
+            return None
+        try:
+            w = wave.open(path)
+            fr = w.getnframes()
+            w.close()
+        except Exception:
+            return None
+        buf = self.buf['sample']
+        for si in range(F.SAMPLE_COUNT):
+            if not F.is_valid(buf, 'sample', si):
+                continue
+            end = F.get_field(buf, F.record_offset('sample', si) + 28, 'u32')
+            if end + 1 == fr:
+                return F.SAMPLE_USER_BASE + si
+        return None
+
+    def is_loaded(self, kind):
+        return self.buf.get(kind) is not None
+
+    def mark_dirty(self, kind):
+        self.dirty.add(kind)
+
+    def is_dirty(self, kind):
+        return kind in self.dirty
+
+    def changed_bytes(self, kind):
+        if not self.is_loaded(kind):
+            return 0
+        a, b = self.orig[kind], self.buf[kind]
+        return sum(1 for i in range(min(len(a), len(b))) if a[i] != b[i])
+
+    def backup_dir(self):
+        d = os.path.join(self.path, MB.BACKUP_ROOT_NAME)
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def save_kind(self, kind):
+        """Back up then write one buffer. Returns (backup_path, checksum_note)."""
+        fn = self.FILES[kind]
+        src = os.path.join(self.path, fn)
+        stamp = time.strftime('%Y%m%d_%H%M%S')
+        bpath = os.path.join(self.backup_dir(),
+                             '%s.%s.bak' % (fn, stamp))
+        if os.path.exists(src):
+            shutil.copy2(src, bpath)
+        else:
+            bpath = None
+        out = bytearray(self.buf[kind])
+        cs = F.recompute_checksum(out)
+        note = 'checksum recomputed' if cs is not None else \
+               'checksum LEFT UNCHANGED (algorithm unknown)'
+        with open(src, 'wb') as fh:
+            fh.write(out)
+        self.dirty.discard(kind)
+        return bpath, note
+
+    def save_all(self):
+        results = []
+        for kind in sorted(self.dirty):
+            results.append((kind,) + self.save_kind(kind))
+        return results
+
+    def save_copy(self, dest_dir):
+        """Write all loaded buffers to dest_dir (no checksum change)."""
+        os.makedirs(dest_dir, exist_ok=True)
+        written = []
+        for kind in self.buf:
+            if self.buf[kind] is None:
+                continue
+            fn = self.FILES[kind]
+            out = bytearray(self.buf[kind])
+            with open(os.path.join(dest_dir, fn), 'wb') as fh:
+                fh.write(out)
+            written.append(fn)
+        return written
+
+
+    # ---- labels used by the front-panel editor ----
+    def inst_label(self, num):
+        """Display name for an INST number as stored on a kit pad."""
+        if F.INST_USER_BASE <= num <= F.INST_USER_END:
+            ii = num - F.INST_USER_BASE
+            buf = self.buf.get('instrument')
+            if buf is not None and F.is_valid(buf, 'instrument', ii):
+                return F.read_name(buf, 'instrument', ii) or 'U%04d' % ii
+            return '(empty user INST %d)' % ii
+        if F.INST_EXP_BASE <= num <= F.INST_EXP_END:
+            return 'Expansion #%d' % (num - F.INST_EXP_BASE)
+        if num == 0:
+            return '-- OFF --'
+        names = getattr(P, 'PRESET_INST_NAMES', None) if P else None
+        if names and num < len(names):
+            ok = getattr(P, 'PRESET_INST_NAMES_VERIFIED', False)
+            return names[num] + ('' if ok else ' ?')
+        return 'Preset #%d' % num
+
+    @staticmethod
+    def inst_kind(num):
+        """'off' | 'user' | 'preset' | 'expansion' for a pad's INST number."""
+        if num == 0:
+            return 'off'
+        if F.INST_USER_BASE <= num <= F.INST_USER_END:
+            return 'user'
+        if F.INST_EXP_BASE <= num <= F.INST_EXP_END:
+            return 'expansion'
+        return 'preset'
+
+    def valid_indices(self, kind):
+        """Indices of valid records for a buffer kind ('' list if absent)."""
+        buf = self.buf.get(kind)
+        if buf is None:
+            return []
+        fk = self.FORM_KIND[kind]
+        return [i for i in range(F.RECORD_COUNT[fk]) if F.is_valid(buf, fk, i)]
+
+    def category_name(self, kind, byte):
+        """Name for a category byte (0x80+ = user category in *kind* file)."""
+        if byte >= 0x80:
+            buf = self.buf.get(kind)
+            ci = byte - 0x80
+            if buf is not None and F.is_valid(buf, 'category', ci):
+                return F.read_name(buf, 'category', ci) or 'U%03d' % ci
+            return 'U%03d' % ci
+        return 'P%03d' % byte
+
+    # ---- record creation shared by both editors ----
+    def import_wav(self, src):
+        """Copy a WAV into SAMPLE/ and create a sample record that points at
+        it (End Point = frames-1). The audio is never modified.
+
+        Returns (sample_index, dest_path, fmt) where fmt is (rate, ch, width).
+        Raises ValueError with a readable message on failure."""
+        try:
+            w = wave.open(src)
+            frames, rate = w.getnframes(), w.getframerate()
+            ch, width = w.getnchannels(), w.getsampwidth()
+            w.close()
+        except Exception as e:
+            raise ValueError('Could not read WAV:\n%s' % e)
+        if self.buf.get('sample') is None:
+            raise ValueError('Sample data is not loaded.')
+        idx = F.find_free_slot(self.buf['sample'], 'sample')
+        if idx is None:
+            raise ValueError('No free sample slots.')
+        sample_dir = os.path.join(self.path, S.sample_subdir())
+        os.makedirs(sample_dir, exist_ok=True)
+        nums = []
+        for p in glob.glob(sample_dir + '/*.WAV') + glob.glob(sample_dir + '/*.wav'):
+            b = os.path.basename(p).split('.')[0]
+            if b.isdigit():
+                nums.append(int(b))
+        wav_num = idx if idx not in nums else ((max(nums) + 1) if nums else 0)
+        dest = os.path.join(sample_dir, '%04d.WAV' % wav_num)
+        shutil.copy2(src, dest)
+        name = os.path.splitext(os.path.basename(src))[0][:24]
+        F.create_sample_record(self.buf['sample'], idx, name, frames)
+        self.mark_dirty('sample')
+        self.build_wav_map()
+        return idx, dest, (rate, ch, width)
+
+    def new_instrument(self, name):
+        """Create a minimal instrument in the first free slot; returns index."""
+        if self.buf.get('instrument') is None:
+            raise ValueError('Instrument data is not loaded.')
+        idx = F.find_free_slot(self.buf['instrument'], 'instrument')
+        if idx is None:
+            raise ValueError('No free instrument slots.')
+        F.create_instrument_record(self.buf['instrument'], idx, name.strip()[:24])
+        self.mark_dirty('instrument')
+        return idx
+
+    def wav_path_for_sample(self, si):
+        """Absolute path of the WAV a user sample resolves to, or ''."""
+        wav = self.wav_for_sample(si)
+        return os.path.join(self.path, S.sample_subdir(), wav) if wav else ''

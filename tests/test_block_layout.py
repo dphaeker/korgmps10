@@ -15,8 +15,12 @@ for _p in (ROOT, HERE):
         sys.path.insert(0, _p)
 
 import mps10_format as F            # noqa: E402
-import mps10_gui as G               # noqa: E402
+try:
+    import mps10_gui_classic as G           # noqa: E402
+except Exception:                   # tkinter missing: GUI tests skip
+    G = None
 import helpers                      # noqa: E402
+import mps10_bank as B              # noqa: E402
 
 try:
     import tkinter as tk            # noqa: E402
@@ -24,6 +28,7 @@ try:
 except Exception:
     tk = None
     _TK = False
+_TK = _TK and G is not None
 
 VB8 = [113, 97, 81, 65, 49, 33, 17, 1]
 SN8 = [0x240F, 0x240E, 0x240D, 0x240B, 0x240C, 0x240A, 0x2408, 0x2409]
@@ -79,7 +84,7 @@ class TestBankSampleResolution(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp(prefix='mps10_bs_')
         cls.dir = helpers.synth_bank(cls.tmp, with_wavs=True)
-        cls.bank = G.Bank(cls.dir, backup_on_load=False)
+        cls.bank = B.Bank(cls.dir, backup_on_load=False)
         for si, fr in enumerate((1000, 2000, 3000)):
             F.set_field(cls.bank.buf['sample'],
                         F.record_offset('sample', si) + 28, 'u32', fr - 1)

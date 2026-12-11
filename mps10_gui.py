@@ -1,1253 +1,2288 @@
 """
-mps10_gui.py — Korg MINIMA PD-10 (MPS-10) bank editor.
+mps10_gui.py — front-panel style editor for a Korg MPS-10 "ALL DATA" bank.
 
-A Tkinter GUI to browse and edit Samples, Instruments, Kits and Categories
-from an exported MPS-10 "ALL DATA" user bank. Every field documented in
-MPS10_MIDIimp.txt (TABLE 1-4) is exposed, grouped into sections.
+The window is laid out like the MPS-10 itself (owner's manual p.6-7):
 
-Safety model
-------------
-* The bank is loaded into memory as bytearrays. Only the exact bytes a field
-  writes are ever changed; reserved regions and the header checksum field are
-  preserved verbatim.
-* "Save" writes in place after making a timestamped backup of the .dat file.
-* "Save Copy..." writes the edited files to a folder of your choice (use this
-  to test an import on the device before overwriting the bank).
-* The 16-bit checksum at header 0x10 is NOT yet reverse-engineered, so it is
-  left untouched on save and a warning is shown. mps10_format.recompute_checksum
-  is a pluggable hook: drop the algorithm in there and saves become valid.
+* the four thin CC pads (7-10) across the top, pads 3-6 in the middle row and
+  pads 1 and 2 at the bottom corners, with the external trigger inputs A-D and
+  the pedal next to them. Each pad shows the INST it plays, and its LED shows
+  magenta for a one-shot INST, cyan for a repeat INST and green when unassigned;
+* the control panel in the middle: an LCD that copies the device's screens
+  (KIT, PAD EDIT, CC PAD, EQ, Insert/Main FX, INST, Velocity, Block Layout,
+  Block Edit, SAMPLE ...), the MODE buttons (KIT / INST / SAMPLE / UTILITY),
+  EDIT / WRITE / EXIT, the KIT +/- buttons, the VALUE knob and the
+  METRONOME (page) knob.
+
+How to drive it (mouse or keyboard):
+  click a pad .............. select it (KIT mode: opens PAD EDIT for that pad)
+  double-click a pad ....... edit the INST that pad plays
+  click a parameter ........ move the cursor to it
+  double-click / Enter ..... edit it (pick from a list, or type a value)
+  VALUE knob, + / - keys,
+  mouse wheel on the
+  highlighted value ........ change the value (Shift = bigger steps)
+  PAGE knob, Left / Right .. switch LCD pages (also: click the tabs at the bottom)
+  Up / Down ................ move the cursor
+  EXIT / Esc ............... back to the top page
+  WRITE / Ctrl-S ........... save the bank (a backup is made first)
+
+Only the Python standard library is used. Data handling lives in
+mps10_bank.py / mps10_format.py; this file is presentation only. The older
+list/form editor is still available as mps10_gui_classic.py.
 """
+import math
 import os
 import sys
-import time
-import shutil
 import wave
-import glob
-import struct
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox, simpledialog
+from tkinter import filedialog, messagebox, simpledialog
 
 import mps10_format as F
 import mps10_backup as MB
 import mps10_settings as S
+from mps10_bank import Bank
 
-# Default bank + folder names come from settings.json (see mps10_settings.py);
-# the personal folder paths are no longer hard-coded here.
+try:
+    import mps10_presets as P
+except Exception:                                   # generated data is optional
+    P = None
+
 DEFAULT_BANK = S.default_bank()
 
-# Section grouping by record offset (inclusive ranges).
-KIT_SECTIONS = [
-    (0, 41, "General"),
-    (42, 179, "Continuous Control"),
-    (180, 195, "Assignable Switch"),
-    (196, 211, "Assignable Pedal"),
-    (212, 259, "Kit EQ"),
-    (260, 411, "Insert Effects"),
-    (412, 639, "Master Effects"),
-    (640, 879, "Pads"),
-]
-INST_SECTIONS = [
-    (0, 31, "General"),
-    (32, 51, "OSC 1 — Basics & Velocity Response"),
-    (52, 115, "OSC 1 — Velocity Layers"),
-    (116, 243, "OSC 1 — Sample Blocks A–H"),
-    (244, 287, "OSC 1 — Block DISP"),
-    (288, 307, "OSC 2 — Basics & Velocity Response"),
-    (308, 371, "OSC 2 — Velocity Layers"),
-    (372, 499, "OSC 2 — Sample Blocks A–H"),
-    (500, 543, "OSC 2 — Block DISP"),
-]
-SAMPLE_SECTIONS = [(0, 63, "Sample")]
-CAT_SECTIONS = [(0, 25, "Category")]
-SECTIONS = {"kit": KIT_SECTIONS, "instrument": INST_SECTIONS,
-            "sample": SAMPLE_SECTIONS, "category": CAT_SECTIONS}
+# ---------------------------------------------------------------- theme ----
+BODY = '#141416'          # unit body
+BODY_EDGE = '#2b2b2f'
+PAD_FACE = '#2a2a2e'
+PAD_HATCH = '#323237'
+PAD_SEL = '#5fd3ff'       # light-blue selection border (as on the LCD)
+PANEL = '#1d1d20'
+PANEL_EDGE = '#3a3a3f'
+BTN = '#2f2f34'
+BTN_TEXT = '#d8d8dc'
+LED_OFF = '#4a2222'
+LED_RED = '#ff3b30'
+LED_WHITE = '#f2f2f2'
+LCD_BG = '#000000'
+LCD_FG = '#f4f6fa'
+LCD_DIM = '#7d8594'
+LCD_BOX = '#4c5260'
+LCD_CURSOR = '#3ee07a'    # green cursor
+LCD_CYAN = '#2fd6e8'
+LCD_ORANGE = '#ff8c1a'
+LCD_PURPLE = '#7b6cff'
+LCD_TAB = '#2a2d33'
+MAGENTA = '#ff3d9a'
+CYAN = '#23d5ec'
+GREEN = '#1f9e63'
+WARN = '#ffb020'
 
-TABS = [("Samples", "sample"), ("Instruments", "instrument"),
-        ("Kits", "kit"), ("Categories", "category")]
+FONT = 'Helvetica'
+F_LCD = (FONT, 12)
+F_LCD_B = (FONT, 12, 'bold')
+F_LCD_S = (FONT, 10)
+F_LCD_TITLE = (FONT, 15, 'bold')
+F_LCD_BIG = (FONT, 34, 'bold')
+F_LCD_NAME = (FONT, 18, 'bold')
+F_PANEL = (FONT, 9, 'bold')
+F_PAD_NUM = (FONT, 13, 'bold')
+F_PAD_TXT = (FONT, 10)
 
+# ------------------------------------------------------------ pad layout ---
+# Pad index (0-14, the kit's pad order) -> label. Positions follow the pad map
+# drawn on the device's PAD EDIT screen (owner's manual p.21):
+#     [ 7 ][ 8 ][ 9 ][10]      <- CC pads
+#     [ 3 ][ 4 ][ 5 ][ 6 ]
+#     [ 1 ]  (panel)   [ 2 ]   pedal between them, triggers A-D below
+PAD_NAMES = ['%d' % (i + 1) for i in range(10)] + ['A', 'B', 'C', 'D', 'Pedal']
+PAD_LONG = ['PAD %d' % (i + 1) for i in range(10)] + \
+           ['TRIG A', 'TRIG B', 'TRIG C', 'TRIG D', 'PEDAL']
 
-def section_for(kind, off):
-    for lo, hi, title in SECTIONS[kind]:
-        if lo <= off <= hi:
-            return title
-    return "Other"
-
-
-def kind_file(kind):
-    """Filename for a record kind (category has two files; handled by caller)."""
-    return F.RECORD_FILE[kind]
-
-
-class Bank:
-    """Holds a user bank in memory as bytearrays with dirty tracking."""
-
-    # kind -> filename (categories handled separately)
-    FILES = {
-        'sample': 'user_sample.dat',
-        'instrument': 'user_instrument.dat',
-        'kit': 'user_kit.dat',
-        'instcategory': 'user_instcategory.dat',
-        'samplecategory': 'user_samplecategory.dat',
-    }
-    # which "form kind" each buffer uses
-    FORM_KIND = {
-        'sample': 'sample', 'instrument': 'instrument', 'kit': 'kit',
-        'instcategory': 'category', 'samplecategory': 'category',
-    }
-
-    def __init__(self, path, backup_on_load=True):
-        self.path = path
-        self.buf = {}
-        self.dirty = set()
-        self.orig = {}
-        self.backup_path = None
-        self.load()
-        self.build_wav_map()
-        # Guarantee a restore point exists on disk BEFORE any edit.
-        if backup_on_load:
-            try:
-                self.backup_path = MB.create_backup(path, 'load')
-            except Exception:
-                self.backup_path = None
-
-    def load(self):
-        for kind, fn in self.FILES.items():
-            p = os.path.join(self.path, fn)
-            if os.path.exists(p):
-                data = open(p, 'rb').read()
-                self.buf[kind] = bytearray(data)
-                self.orig[kind] = bytearray(data)
-            else:
-                self.buf[kind] = None
-                self.orig[kind] = None
-        self.dirty = set()
-
-    def build_wav_map(self):
-        """frames -> wav filename, for resolving sample End Point to a WAV."""
-        self.wav_by_frames = {}
-        self.wav_files = []
-        d = os.path.join(self.path, S.sample_subdir())
-        for p in sorted(glob.glob(d + '/*.WAV') + glob.glob(d + '/*.wav')):
-            try:
-                w = wave.open(p)
-                fr = w.getnframes()
-                w.close()
-                self.wav_by_frames.setdefault(fr, []).append(os.path.basename(p))
-                self.wav_files.append(os.path.basename(p))
-            except Exception:
-                self.wav_files.append(os.path.basename(p))
-
-    def wav_for_sample(self, si):
-        """WAV filename for a user sample index (End-Point frame match), ''."""
-        if self.buf.get('sample') is None:
-            return ''
-        end = F.get_field(self.buf['sample'],
-                          F.record_offset('sample', si) + 28, 'u32')
-        c = self.wav_by_frames.get(end + 1)
-        if c:
-            return c[0]
-        return self.wav_files[si] if si < len(self.wav_files) else ''
-
-    def sample_label(self, sn):
-        """Display label for a sample number: the sample's own name for a
-        valid user sample (falling back to its WAV file, then a slot hint),
-        else a note that it is a preset/expansion or empty. '' for number 0."""
-        if not sn:
-            return ''
-        if F.SAMPLE_USER_BASE <= sn <= F.SAMPLE_USER_END:
-            si = sn - F.SAMPLE_USER_BASE
-            if self.buf.get('sample') is not None and \
-                    F.is_valid(self.buf['sample'], 'sample', si):
-                return (F.read_name(self.buf['sample'], 'sample', si) or
-                        self.wav_for_sample(si) or
-                        'sample #%d' % si)
-            return '(empty #%d)' % si
-        return 'preset #0x%04X' % sn
-
-    def sample_number_for_wav(self, path):
-        """Sample number of the user sample whose End Point matches this WAV's
-        frame count, or None when no sample record resolves to that file."""
-        if self.buf.get('sample') is None:
-            return None
-        try:
-            w = wave.open(path)
-            fr = w.getnframes()
-            w.close()
-        except Exception:
-            return None
-        buf = self.buf['sample']
-        for si in range(F.SAMPLE_COUNT):
-            if not F.is_valid(buf, 'sample', si):
-                continue
-            end = F.get_field(buf, F.record_offset('sample', si) + 28, 'u32')
-            if end + 1 == fr:
-                return F.SAMPLE_USER_BASE + si
-        return None
-
-    def is_loaded(self, kind):
-        return self.buf.get(kind) is not None
-
-    def mark_dirty(self, kind):
-        self.dirty.add(kind)
-
-    def is_dirty(self, kind):
-        return kind in self.dirty
-
-    def changed_bytes(self, kind):
-        if not self.is_loaded(kind):
-            return 0
-        a, b = self.orig[kind], self.buf[kind]
-        return sum(1 for i in range(min(len(a), len(b))) if a[i] != b[i])
-
-    def backup_dir(self):
-        d = os.path.join(self.path, MB.BACKUP_ROOT_NAME)
-        os.makedirs(d, exist_ok=True)
-        return d
-
-    def save_kind(self, kind):
-        """Back up then write one buffer. Returns (backup_path, checksum_note)."""
-        fn = self.FILES[kind]
-        src = os.path.join(self.path, fn)
-        stamp = time.strftime('%Y%m%d_%H%M%S')
-        bpath = os.path.join(self.backup_dir(),
-                             '%s.%s.bak' % (fn, stamp))
-        if os.path.exists(src):
-            shutil.copy2(src, bpath)
-        else:
-            bpath = None
-        out = bytearray(self.buf[kind])
-        cs = F.recompute_checksum(out)
-        note = 'checksum recomputed' if cs is not None else \
-               'checksum LEFT UNCHANGED (algorithm unknown)'
-        with open(src, 'wb') as fh:
-            fh.write(out)
-        self.dirty.discard(kind)
-        return bpath, note
-
-    def save_all(self):
-        results = []
-        for kind in sorted(self.dirty):
-            results.append((kind,) + self.save_kind(kind))
-        return results
-
-    def save_copy(self, dest_dir):
-        """Write all loaded buffers to dest_dir (no checksum change)."""
-        os.makedirs(dest_dir, exist_ok=True)
-        written = []
-        for kind in self.buf:
-            if self.buf[kind] is None:
-                continue
-            fn = self.FILES[kind]
-            out = bytearray(self.buf[kind])
-            with open(os.path.join(dest_dir, fn), 'wb') as fh:
-                fh.write(out)
-            written.append(fn)
-        return written
+WIN_W, WIN_H = 1280, 790
+UNIT_H = 735
+CC_Y, CC_H = 12, 54
+MID_Y, MID_H = 76, 158
+BOT_Y, BOT_H = 244, 250
+PANEL_X, PANEL_Y, PANEL_W, PANEL_H = 286, 244, 708, 482
+PAD_W = (WIN_W - 24 - 3 * 8) / 4.0
 
 
-# form-kind each buffer uses (category buffers share the 'category' fields)
-BANK_FORM_KIND = {
-    'sample': 'sample', 'instrument': 'instrument', 'kit': 'kit',
-    'instcategory': 'category', 'samplecategory': 'category',
-}
-
-LABEL_W = 30
-WIDGET_W = 14
-
-
-def storage_kind(field):
-    """Enums are stored as a single byte."""
-    return 'u8' if field['kind'] == 'enum' else field['kind']
-
-
-class FormBuilder:
-    """Scrollable, section-grouped form for one record kind/buffer."""
-
-    def __init__(self, parent, buffer_kind, bank, on_change):
-        self.bk = buffer_kind
-        self.fk = BANK_FORM_KIND[buffer_kind]
-        self.bank = bank
-        self.on_change = on_change
-        self.fields = F.RECORD_FIELDS[self.fk]
-        self.rows = []            # (field, var, wtype, aux)
-        self._sections = []       # collapsible section frames
-        self._index = 0
-        self._loading = False
-        self._build(parent)
-
-    def _build(self, parent):
-        wrap = tk.Frame(parent)
-        wrap.pack(fill='both', expand=True)
-
-        # collapse / expand all bar
-        bar = tk.Frame(wrap)
-        bar.pack(fill='x', side='top', pady=(0, 2))
-        tk.Button(bar, text='- Collapse all', command=self.collapse_all,
-                  padx=4).pack(side='left')
-        tk.Button(bar, text='+ Expand all', command=self.expand_all,
-                  padx=4).pack(side='left', padx=(4, 0))
-
-        # scrollable area
-        body = tk.Frame(wrap)
-        body.pack(fill='both', expand=True)
-        canvas = tk.Canvas(body, highlightthickness=0)
-        sb = ttk.Scrollbar(body, orient='vertical', command=canvas.yview)
-        self.inner = tk.Frame(canvas)
-        self.inner.bind('<Configure>',
-                        lambda e: canvas.configure(scrollregion=canvas.bbox('all')))
-        canvas.create_window((0, 0), window=self.inner, anchor='nw')
-        canvas.configure(yscrollcommand=sb.set)
-        canvas.pack(side='left', fill='both', expand=True)
-        sb.pack(side='right', fill='y')
-        self.canvas = canvas
-
-        def _up(e):   canvas.yview_scroll(-1, 'units')
-        def _dn(e):   canvas.yview_scroll(1, 'units')
-        for w in (canvas, self.inner):
-            w.bind('<Button-4>', _up)
-            w.bind('<Button-5>', _dn)
-            w.bind('<MouseWheel>',
-                   lambda e: _up(e) if e.delta > 0 else _dn(e))
-
-        # group fields into order-preserving sections, one collapsible each
-        sections = []
-        cur_title, cur_fields = None, None
-        for field in self.fields:
-            sec = section_for(self.fk, field['off'])
-            if sec != cur_title:
-                cur_title, cur_fields = sec, []
-                sections.append((sec, cur_fields))
-            cur_fields.append(field)
-        for title, fields in sections:
-            self._build_section(title, fields)
-
-    def _build_section(self, title, fields):
-        head = tk.Frame(self.inner)
-        head.pack(fill='x', pady=(8, 0))
-        arrow = tk.Label(head, text='\u25bc', width=2)          # ▼
-        arrow.pack(side='left')
-        lbl = tk.Label(head, text=title, font=('TkDefaultFont', 10, 'bold'),
-                       anchor='w')
-        lbl.pack(side='left', fill='x', expand=True)
-        content = tk.Frame(self.inner)
-        content.pack(fill='x')
-        state = {'open': True}
-
-        def toggle(_=None):
-            if state['open']:
-                content.pack_forget()
-                arrow.config(text='\u25b6')                     # ▶
-                state['open'] = False
-            else:
-                content.pack(fill='x', after=head)
-                arrow.config(text='\u25bc')
-                state['open'] = True
-
-        for w in (head, arrow, lbl):
-            w.bind('<Button-1>', toggle)
-        self._sections.append({'head': head, 'content': content,
-                               'state': state, 'toggle': toggle})
-        for field in fields:
-            self._add_row(field, content)
-
-    def collapse_all(self):
-        for s in self._sections:
-            if s['state']['open']:
-                s['toggle']()
-
-    def expand_all(self):
-        for s in self._sections:
-            if not s['state']['open']:
-                s['toggle']()
-
-    def _add_row(self, field, parent):
-        row = tk.Frame(parent)
-        row.pack(fill='x', pady=1)
-        tk.Label(row, text=field['label'], width=LABEL_W, anchor='w',
-                 justify='left').pack(side='left')
-        kind = field['kind']
-        if kind == 'name':
-            var = tk.StringVar()
-            w = tk.Entry(row, textvariable=var, width=26)
-            w.pack(side='left')
-            w.bind('<KeyRelease>', lambda e, f=field: self._on_name(f))
-            w.bind('<FocusOut>', lambda e, f=field: self._on_name(f))
-            self.rows.append((field, var, 'name', None))
-        elif field.get('ro'):
-            var = tk.StringVar()
-            tk.Label(row, textvariable=var, anchor='w', relief='sunken',
-                     width=WIDGET_W, bg='#f0f0f0').pack(side='left')
-            self.rows.append((field, var, 'ro', None))
-        elif kind == 'enum':
-            opts = field['opts']
-            v2l = {v: lab for v, lab in opts}
-            l2v = {lab: v for v, lab in opts}
-            var = tk.StringVar()
-            w = ttk.Combobox(row, textvariable=var, state='readonly',
-                             values=[lab for _, lab in opts], width=WIDGET_W)
-            w.pack(side='left')
-            w.bind('<<ComboboxSelected>>',
-                   lambda e, f=field: self._on_enum(f))
-            self.rows.append((field, var, 'enum', (v2l, l2v)))
-        elif self.fk == 'instrument' and \
-                field['label'].endswith('Sample Number'):
-            var = tk.StringVar()
-            vals, _ = self._sample_choices()
-            w = ttk.Combobox(row, textvariable=var, values=vals,
-                             width=WIDGET_W + 8)
-            w.pack(side='left')
-            w.bind('<<ComboboxSelected>>',
-                   lambda e, f=field: self._on_sample_num(f))
-            self.rows.append((field, var, 'sample_num', None))
-        else:
-            lo, hi = field.get('rng', (0, 255))
-            scale = field.get('scale')
-            var = tk.StringVar()
-            if scale:
-                w = tk.Spinbox(row, from_=lo / scale, to=hi / scale,
-                               increment=1.0 / scale, format='%.2f',
-                               textvariable=var, width=WIDGET_W,
-                               command=lambda f=field: self.after_num(f))
-            else:
-                w = tk.Spinbox(row, from_=lo, to=hi, increment=1,
-                               textvariable=var, width=WIDGET_W,
-                               command=lambda f=field: self.after_num(f))
-            w.pack(side='left')
-            w.bind('<KeyRelease>', lambda e, f=field: self._on_num(f))
-            w.bind('<FocusOut>', lambda e, f=field: self._on_num(f))
-            self.rows.append((field, var, 'num', (scale, lo, hi)))
-        if field.get('note'):
-            tk.Label(row, text=field['note'], anchor='w', fg='#666').pack(
-                side='left', padx=4)
-
-    def after_num(self, field):
-        self.inner.after_idle(lambda: self._on_num(field))
-
-    def _row_for(self, field):
-        for r in self.rows:
-            if r[0] is field:
-                return r
-        return None
-
-    # ---- populate / write-back ----
-    def populate(self, index):
-        buf = self.bank.buf.get(self.bk)
-        if buf is None:
-            return
-        self._index = index
-        self._loading = True
-        base = F.record_offset(self.fk, index)
-        for field, var, wtype, aux in self.rows:
-            sk = storage_kind(field)
-            val = F.get_field(buf, base + field['off'], sk,
-                              field.get('size', 24))
-            if wtype == 'name':
-                var.set(val)
-            elif wtype == 'ro':
-                var.set(str(val))
-            elif wtype == 'enum':
-                var.set(aux[0].get(val, ''))
-            elif wtype == 'sample_num':
-                var.set(self._sample_display(val))
-            else:
-                scale = aux[0]
-                var.set(('%.2f' % (val / scale)) if scale else str(val))
-        self._loading = False
-
-    def _changed(self):
-        if not self._loading:
-            self.bank.mark_dirty(self.bk)
-            if self.on_change:
-                self.on_change(self.bk)
-
-    def _on_name(self, field):
-        r = self._row_for(field)
-        if not r:
-            return
-        size = field.get('size', 24)
-        F.set_field(self.bank.buf[self.bk],
-                    F.record_offset(self.fk, self._index) + field['off'],
-                    'name', r[1].get()[:size], size)
-        self._changed()
-
-    def _on_enum(self, field):
-        r = self._row_for(field)
-        if not r:
-            return
-        val = r[3][1].get(r[1].get())
-        if val is None:
-            return
-        F.set_field(self.bank.buf[self.bk],
-                    F.record_offset(self.fk, self._index) + field['off'],
-                    'u8', val)
-        self._changed()
-
-    def _on_num(self, field):
-        r = self._row_for(field)
-        if not r:
-            return
-        scale, lo, hi = r[3]
-        try:
-            disp = float(r[1].get())
-        except ValueError:
-            return
-        raw = int(round(disp * scale)) if scale else int(round(disp))
-        raw = max(lo, min(hi, raw))
-        F.set_field(self.bank.buf[self.bk],
-                    F.record_offset(self.fk, self._index) + field['off'],
-                    storage_kind(field), raw)
-        self._changed()
-
-    def _sample_choices(self):
-        """(values, display->sample-number) for the block sample-number
-        comboboxes, built once from the bank's valid user samples."""
-        c = getattr(self, '_samp_choices', None)
-        if c is None:
-            d2n, vals = {}, []
-            buf = self.bank.buf.get('sample')
-            if buf is not None:
-                for si in range(F.SAMPLE_COUNT):
-                    if F.is_valid(buf, 'sample', si):
-                        sn = F.SAMPLE_USER_BASE + si
-                        d = self._sample_display(sn)
-                        if d not in d2n:
-                            d2n[d] = sn
-                            vals.append(d)
-            c = self._samp_choices = (vals, d2n)
-        return c
-
-    def _sample_display(self, sn):
-        """Human-readable label for a sample number: the WAV/sample name plus
-        its number, or a preset/empty hint. Used by the form comboboxes."""
-        if not sn:
-            return '(empty)'
-        if F.SAMPLE_USER_BASE <= sn <= F.SAMPLE_USER_END:
-            si = sn - F.SAMPLE_USER_BASE
-            if self.bank.buf.get('sample') is not None and \
-                    F.is_valid(self.bank.buf['sample'], 'sample', si):
-                return '%s  [0x%04X]' % (self.bank.sample_label(sn), sn)
-        return '0x%04X  (preset/expansion)' % sn
-
-    def _on_sample_num(self, field):
-        r = self._row_for(field)
-        if not r:
-            return
-        _vals, d2n = self._sample_choices()
-        sn = d2n.get(r[1].get())
-        if sn is None:
-            return
-        F.set_field(self.bank.buf[self.bk],
-                    F.record_offset(self.fk, self._index) + field['off'],
-                    'u16', sn)
-        self._changed()
+def pad_rects():
+    """{pad index: (x0, y0, x1, y1)} on the unit canvas."""
+    r = {}
+    for k in range(4):                                   # CC pads 7-10
+        x = 12 + k * (PAD_W + 8)
+        r[6 + k] = (x, CC_Y, x + PAD_W, CC_Y + CC_H)
+    for k in range(4):                                   # pads 3-6
+        x = 12 + k * (PAD_W + 8)
+        r[2 + k] = (x, MID_Y, x + PAD_W, MID_Y + MID_H)
+    r[0] = (12, BOT_Y, PANEL_X - 10, BOT_Y + BOT_H)      # pad 1
+    r[1] = (PANEL_X + PANEL_W + 10, BOT_Y, WIN_W - 12, BOT_Y + BOT_H)  # pad 2
+    # external inputs: A B under pad 1, C D under pad 2, pedal under C/D
+    ty = BOT_Y + BOT_H + 12
+    lw = (PANEL_X - 10 - 12 - 8) / 2.0
+    r[10] = (12, ty, 12 + lw, ty + 64)
+    r[11] = (12 + lw + 8, ty, PANEL_X - 10, ty + 64)
+    rx = PANEL_X + PANEL_W + 10
+    r[12] = (rx, ty, rx + lw, ty + 64)
+    r[13] = (rx + lw + 8, ty, WIN_W - 12, ty + 64)
+    r[14] = (12, ty + 76, PANEL_X - 10, ty + 76 + 52)
+    return r
 
 
-class BlockLayoutGrid(tk.Frame):
-    """Graphical Block-Layout editor for one instrument OSC.
+# ------------------------------------------------------------ helpers ------
+def clamp(v, lo, hi):
+    return max(lo, min(hi, v))
 
-    Mirrors the owner's manual "INST / Block Layout Edit" screen: velocity on
-    the Y axis (one row per velocity layer, labelled with that layer's block
-    letter and Velocity Bottom) and Round Robin on the X axis. Each cell shows
-    the name of the sample assigned to that layer/round-robin block (its WAV
-    filename as a fallback), or the block letter when the block is empty.
-    Positions the eight blocks do not reach are greyed and inert. Clicking a
-    cell invokes the host-supplied *on_edit* callback so it can open an editor
-    for that block.
 
-    The eight round-robin columns at full sample-name width are wider than a
-    comfortable window, so the grid sits in a horizontal-scroll viewport: the
-    window stays compact while a scrollbar (or the mouse wheel) pans to the
-    columns that do not fit.
+def fmt_pan(v):
+    return 'Center' if v == 0 else ('L%d' % -v if v < 0 else 'R%d' % v)
+
+
+def fmt_signed(v):
+    return '%+d' % v
+
+
+def fmt_cents(v):
+    return '%+.2f' % (v / 100.0)
+
+
+def parse_cents(s):
+    return int(round(float(s) * 100))
+
+
+def fx_name(t):
+    if P and t in P.FX_TYPES:
+        return P.FX_TYPES[t][0]
+    return 'Type %d' % t
+
+
+FX_OPTS = [(t, '%02d %s' % (t, fx_name(t))) for t in range(81)]
+PAD_OPTS = [(i, PAD_LONG[i]) for i in range(15)]
+VEL_BOTTOM = [(0, 'Off')] + [(v, str(v)) for v in range(1, 128)]
+CC_TRANSPOSE_OFF = -25                       # stored 0xE7
+
+
+def curve_y(t, curve):
+    """Normalised velocity-curve shape for the Velocity page graph."""
+    k = {1: 1.6, 2: 2.4, 3: 3.5, 4: 1.6, 5: 2.4, 6: 3.5}.get(curve, 1.0)
+    if curve in (1, 2, 3):
+        return t ** k
+    if curve in (4, 5, 6):
+        return 1 - (1 - t) ** k
+    return t
+
+
+# ------------------------------------------------------------ Param --------
+class Param:
+    """One editable line on the LCD.
+
+    kind: 'num' | 'enum' | 'name' | 'pick' | 'action' | 'info' | 'header'
+      num    get()/set(raw), lo/hi/step, fmt(raw)->str, parse(str)->raw
+      enum   opts [(raw, label)]
+      name   text up to *size* characters
+      pick   choices() -> [(raw, label)] shown in a searchable list
+      action action() runs on Enter / double-click
+    rebuild=True re-renders the page after a change (for params that change
+    which other params are shown).
     """
 
-    ROWS = 8
-    COLS = 8
-    CELL_W = 20          # characters of sample name shown inside a cell
+    def __init__(self, label, kind='num', get=None, set=None, lo=0, hi=100,
+                 step=1, big=10, fmt=None, parse=None, opts=None, size=24,
+                 choices=None, action=None, rebuild=False, color=None,
+                 width=12, tip=None):
+        self.label, self.kind = label, kind
+        self.get, self._set = get, set
+        self.lo, self.hi, self.step, self.big = lo, hi, step, big
+        self.fmt = fmt
+        self.parse = parse
+        self.opts = opts
+        self.size = size
+        self.choices = choices
+        self.action = action
+        self.rebuild = rebuild
+        self.color = color
+        self.width = width
+        self.tip = tip
 
-    def __init__(self, parent, app, on_edit):
-        super().__init__(parent)
-        self.app = app
-        self.on_edit = on_edit
-        self.inst_idx = None
-        self.osc_var = tk.StringVar(value='OSC1')
-        self._cells = {}         # (layer, rr) -> tk.Button
-        self._row_headers = {}   # layer -> tk.Label
-        self._build()
+    @property
+    def selectable(self):
+        return self.kind not in ('info', 'header')
 
-    def _build(self):
-        bar = tk.Frame(self)
-        bar.pack(fill='x', pady=(0, 2))
-        tk.Label(bar, text='Block Layout  —  velocity (Y) x round robin (X):',
-                 font=('TkDefaultFont', 9, 'bold')).pack(side='left')
-        for name in ('OSC1', 'OSC2'):
-            tk.Radiobutton(bar, text=name, variable=self.osc_var, value=name,
-                           command=self.refresh).pack(side='left', padx=3)
-        # Eight round-robin columns at full sample-name width are wider than a
-        # comfortable window, so the grid lives in a horizontal-scroll viewport:
-        # the window stays compact while a scrollbar (or the wheel) reveals the
-        # columns that do not fit.  Each cell keeps its full name width.
-        canvas = tk.Canvas(self, height=1, highlightthickness=0)
-        hsb = ttk.Scrollbar(self, orient='horizontal', command=canvas.xview)
-        box = tk.Frame(canvas)
-        canvas.create_window((0, 0), window=box, anchor='nw')
-        box.bind('<Configure>',
-                 lambda e: canvas.configure(scrollregion=canvas.bbox('all')))
-        canvas.configure(xscrollcommand=hsb.set)
-        self.canvas = canvas
-        tk.Label(box, text='', width=11).grid(row=0, column=0)
-        for rr in range(self.COLS):
-            tk.Label(box, text='RR%d' % (rr + 1), width=self.CELL_W, bd=1,
-                     relief='groove', font=('TkDefaultFont', 8)
-                     ).grid(row=0, column=rr + 1)
-        for lay in range(self.ROWS):
-            hdr = tk.Label(box, text='', width=11, anchor='w',
-                           font=('TkDefaultFont', 8))
-            hdr.grid(row=lay + 1, column=0, sticky='w')
-            self._row_headers[lay] = hdr
-            for rr in range(self.COLS):
-                b = tk.Button(box, text='', width=self.CELL_W, bd=1,
-                              font=('TkDefaultFont', 8),
-                              command=lambda l=lay, x=rr: self._click(l, x))
-                b.grid(row=lay + 1, column=rr + 1, sticky='nsew')
-                self._cells[(lay, rr)] = b
-        # Fit the viewport to the grid's natural height so all eight velocity
-        # rows are visible, then show it with the scrollbar underneath.
-        self.update_idletasks()
-        grid_h = box.winfo_reqheight()
-        if grid_h < 40:                       # not computed yet -> estimate
-            import tkinter.font as tkfont
-            ls = tkfont.Font(font=('TkDefaultFont', 8)).metrics('linespace')
-            grid_h = (self.ROWS + 1) * (ls + 8)
-        canvas.configure(height=grid_h)
-        canvas.pack(fill='x')
-        hsb.pack(fill='x')
+    def display(self):
+        if self.kind in ('header',):
+            return ''
+        if self.kind == 'action':
+            return self.fmt() if callable(self.fmt) else '▶'
+        v = self.get() if self.get else ''
+        if self.kind == 'enum':
+            for raw, lab in self.opts:
+                if raw == v:
+                    return lab
+            return '? (%r)' % (v,)
+        if self.kind == 'pick':
+            return self.fmt(v) if self.fmt else str(v)
+        if self.fmt:
+            return self.fmt(v)
+        return str(v)
 
-        def _wheel(e):
-            canvas.xview_scroll(-1 if e.delta > 0 else 1, 'units')
-        for w in (canvas, box):
-            w.bind('<MouseWheel>', _wheel)
-            w.bind('<Button-4>',
-                   lambda e: canvas.xview_scroll(-1, 'units'))
-            w.bind('<Button-5>',
-                   lambda e: canvas.xview_scroll(1, 'units'))
+    def set(self, v):
+        if self._set:
+            self._set(v)
 
-    def osc_base(self):
-        return F.OSC1_BASE if self.osc_var.get() == 'OSC1' else F.OSC2_BASE
-
-    def show(self, inst_idx):
-        self.inst_idx = inst_idx
-        self.refresh()
-
-    def refresh(self):
-        buf = self.app.bank.buf.get('instrument') if self.app else None
-        if buf is None or self.inst_idx is None:
-            for lay in range(self.ROWS):
-                self._row_headers[lay].config(text='')
-                for rr in range(self.COLS):
-                    self._cells[(lay, rr)].config(
-                        text='', state='disabled', bg='#d9d9d9', relief='flat')
-            return
-        rec = F.record_offset('instrument', self.inst_idx)
-        layout = F.osc_block_layout(buf, rec, self.osc_base())
-        for lay in range(self.ROWS):
-            row = layout[lay]
-            vb = row['velocity_bottom']
-            on = vb > 0
-            letter = row['cells'][0][1] if row['cells'] else '-'
-            self._row_headers[lay].config(
-                text=('%s  %d' % (letter, vb)) if on else ('%s  off' % letter),
-                fg='#000' if on else '#9a9a9a')
-            for rr in range(self.COLS):
-                b = self._cells[(lay, rr)]
-                cell = row['cells'][rr] if rr < len(row['cells']) else None
-                if cell is None:
-                    b.config(text='', state='disabled', bg='#d9d9d9',
-                             relief='flat')
-                    continue
-                _col, letter, _bidx, sn = cell
-                if sn:
-                    label = self.app.bank.sample_label(sn)
-                    b.config(text=label[:self.CELL_W], state='normal',
-                             bg='#cfe8fc' if on else '#ededed',
-                             relief='raised')
-                else:
-                    b.config(text='%s -' % letter, state='normal',
-                             bg='#f2f2f2' if on else '#e4e4e4',
-                             relief='groove')
-
-    def _click(self, lay, rr):
-        if self.inst_idx is None or not self.app:
-            return
-        buf = self.app.bank.buf.get('instrument')
-        if buf is None:
-            return
-        rec = F.record_offset('instrument', self.inst_idx)
-        layout = F.osc_block_layout(buf, rec, self.osc_base())
-        row = layout[lay]
-        if rr >= len(row['cells']):
-            return
-        _col, letter, bidx, _sn = row['cells'][rr]
-        if self.on_edit:
-            self.on_edit(self.inst_idx, self.osc_base(), bidx, lay, rr)
-
-
-class EditorPanel(tk.Frame):
-    """Left record list + right form + reference readout for one buffer."""
-
-    def __init__(self, parent, app, buffer_kind):
-        super().__init__(parent)
-        self.app = app
-        self.bk = buffer_kind
-        self.fk = BANK_FORM_KIND[buffer_kind]
-        self.count = F.RECORD_COUNT[self.fk]
-        self._items = []
-        self._build()
-
-    def _build(self):
-        top = tk.Frame(self)
-        top.pack(fill='x', pady=2)
-        tk.Label(top, text='Filter:').pack(side='left')
-        self.search = tk.StringVar()
-        tk.Entry(top, textvariable=self.search, width=18).pack(side='left', padx=2)
-        self.search.trace_add('write', lambda *a: self.refresh_list())
-        self.show_empty = tk.BooleanVar(value=False)
-        tk.Checkbutton(top, text='show empty slots', variable=self.show_empty,
-                       command=self.refresh_list).pack(side='left', padx=6)
-        if self.bk == 'sample':
-            tk.Button(top, text='Import WAV…', command=self.import_wav,
-                      ).pack(side='left', padx=6)
-        elif self.bk == 'instrument':
-            tk.Button(top, text='New Instrument…', command=self.new_instrument,
-                      ).pack(side='left', padx=6)
-        self.count_lbl = tk.Label(top, text='')
-        self.count_lbl.pack(side='right')
-
-        body = tk.Frame(self)
-        body.pack(fill='both', expand=True)
-        left = tk.Frame(body)
-        left.pack(side='left', fill='y')
-        lb = tk.Listbox(left, width=34, exportselection=False)
-        sb = ttk.Scrollbar(left, orient='vertical', command=lb.yview)
-        lb.configure(yscrollcommand=sb.set)
-        lb.pack(side='left', fill='y')
-        sb.pack(side='left', fill='y')
-        lb.bind('<<ListboxSelect>>', self.on_select)
-        self.list = lb
-
-        right = tk.Frame(body)
-        right.pack(side='left', fill='both', expand=True, padx=(6, 0))
-        if self.bk == 'instrument':
-            self.grid = BlockLayoutGrid(right, self.app, self.on_grid_edit)
-            self.grid.pack(side='top', fill='x', pady=(0, 4))
-        else:
-            self.grid = None
-        self.refs = tk.Text(right, height=11, wrap='word', relief='sunken',
-                            bg='#fbfbfb', state='disabled')
-        self.refs.pack(side='bottom', fill='x', pady=(4, 0))
-        self.form = FormBuilder(right, self.bk, self.app.bank,
-                                self.on_change)
-        self.refresh_list()
-
-    def refresh_list(self):
-        buf = self.app.bank.buf.get(self.bk)
-        self.list.delete(0, 'end')
-        self._items = []
-        if buf is None:
-            self.count_lbl.config(text='(not loaded)')
-            return
-        q = self.search.get().strip().lower()
-        show_all = self.show_empty.get()
-        for i in range(self.count):
-            valid = F.is_valid(buf, self.fk, i)
-            if not (show_all or valid):
-                continue
-            name = F.read_name(buf, self.fk, i)
-            if q and q not in name.lower() and q not in str(i):
-                continue
-            self.list.insert('end', '%4d  %s%s'
-                             % (i, name, '' if valid else '  [empty]'))
-            self._items.append(i)
-        self.count_lbl.config(text='%d shown' % len(self._items))
-
-    def on_select(self, event=None):
-        sel = self.list.curselection()
-        if not sel:
-            return
-        idx = self._items[sel[0]]
-        self.form.populate(idx)
-        self.update_refs(idx)
-        if self.grid:
-            self.grid.show(idx)
-
-    def on_grid_edit(self, inst_idx, osc_base, block_index, layer, rr):
-        """Open the block editor for a clicked block-layout grid cell."""
-        BlockEditDialog(self, self.app, inst_idx, osc_base, block_index,
-                        layer, rr, self._on_block_edited)
-
-    def _on_block_edited(self):
-        """Refresh form, readout, grid and status after the block editor wrote."""
-        self.on_select()
-        self.app.update_status()
-
-    def on_change(self, bk):
-        self.app.update_status()
-        sel = self.list.curselection()
-        if sel:
-            i = sel[0]
-            if i < len(self._items):
-                ri = self._items[i]
-                valid = F.is_valid(self.app.bank.buf[self.bk], self.fk, ri)
-                name = F.read_name(self.app.bank.buf[self.bk], self.fk, ri)
-                self.list.delete(i)
-                self.list.insert(i, '%4d  %s%s'
-                                 % (ri, name, '' if valid else '  [empty]'))
-        if self.grid:
-            self.grid.refresh()
-
-    def _select_index(self, idx):
-        """Select the list row for record idx if it is currently visible."""
-        for pos, ri in enumerate(self._items):
-            if ri == idx:
-                self.list.selection_clear(0, 'end')
-                self.list.selection_set(pos)
-                self.list.see(pos)
-                self.on_select()
-                return True
+    def nudge(self, d):
+        if self.kind == 'num':
+            self.set(clamp(self.get() + d * self.step, self.lo, self.hi))
+            return True
+        if self.kind == 'enum':
+            vals = [o[0] for o in self.opts]
+            cur = self.get()
+            i = vals.index(cur) if cur in vals else 0
+            self.set(vals[clamp(i + d, 0, len(vals) - 1)])
+            return True
+        if self.kind == 'pick' and self.choices:
+            vals = [c[0] for c in self.choices()]
+            cur = self.get()
+            if not vals:
+                return False
+            i = vals.index(cur) if cur in vals else 0
+            self.set(vals[clamp(i + d, 0, len(vals) - 1)])
+            return True
         return False
 
-    def import_wav(self):
-        """Copy a WAV into SAMPLE/ and create a sample record that points at
-        it (End Point = frames-1). The WAV audio itself is never modified."""
-        src = filedialog.askopenfilename(
-            title='Import WAV',
-            filetypes=[('WAV audio', '*.WAV *.wav'), ('All files', '*.*')])
-        if not src:
+
+# ------------------------------------------------------------ widgets ------
+class PanelButton(tk.Canvas):
+    """A hardware-style button (drawn, so it also looks right on macOS where
+    tk.Button ignores colours). Has an LED strip that can be lit."""
+
+    def __init__(self, parent, text, command, w=78, h=30, led=True,
+                 font=F_PANEL, sub=None):
+        super().__init__(parent, width=w, height=h + (12 if sub else 0),
+                         bg=PANEL, highlightthickness=0, cursor='hand2')
+        self.text, self.command, self.w, self.h = text, command, w, h
+        self.has_led, self.lit, self.led_color = led, False, LED_RED
+        self.enabled = True
+        self.font, self.sub = font, sub
+        self._down = False
+        self.bind('<ButtonPress-1>', self._press)
+        self.bind('<ButtonRelease-1>', self._release)
+        self.draw()
+
+    def draw(self):
+        self.delete('all')
+        off = 1 if self._down else 0
+        self.create_rectangle(2, 2 + off, self.w - 2, self.h - 2 + off,
+                              fill='#3a3a40' if self._down else BTN,
+                              outline='#55555c', width=1)
+        if self.has_led:
+            col = self.led_color if self.lit else ('#3b3b40' if self.enabled
+                                                   else '#2a2a2e')
+            self.create_rectangle(8, 5 + off, self.w - 8, 8 + off, fill=col,
+                                  outline='')
+        self.create_text(self.w / 2, self.h / 2 + 3 + off, text=self.text,
+                         fill=BTN_TEXT if self.enabled else '#66666c',
+                         font=self.font)
+        if self.sub:
+            self.create_text(self.w / 2, self.h + 5, text=self.sub,
+                             fill='#8a8a90', font=(FONT, 7, 'bold'))
+
+    def set_lit(self, lit, color=LED_RED):
+        self.lit, self.led_color = lit, color
+        self.draw()
+
+    def _press(self, _e):
+        self._down = True
+        self.draw()
+
+    def _release(self, e):
+        self._down = False
+        self.draw()
+        if 0 <= e.x <= self.w and 0 <= e.y <= self.h + 12 and self.command:
+            self.command()
+
+
+class Knob(tk.Canvas):
+    """Rotary knob: drag up/down or use the mouse wheel to turn; click to
+    press (the VALUE knob's ENTER)."""
+
+    def __init__(self, parent, size, label, on_turn, on_press=None, sub=None):
+        self.cw = max(size + 16, 86)
+        super().__init__(parent, width=self.cw, height=size + 30, bg=PANEL,
+                         highlightthickness=0, cursor='hand2')
+        self.size, self.label, self.sub = size, label, sub
+        self.on_turn, self.on_press = on_turn, on_press
+        self.angle = 0.0
+        self._y = None
+        self._moved = 0
+        self.bind('<ButtonPress-1>', self._press)
+        self.bind('<B1-Motion>', self._drag)
+        self.bind('<ButtonRelease-1>', self._release)
+        self.bind('<MouseWheel>', lambda e: self.turn(1 if e.delta > 0 else -1,
+                                                      e.state & 1))
+        self.bind('<Button-4>', lambda e: self.turn(1, e.state & 1))
+        self.bind('<Button-5>', lambda e: self.turn(-1, e.state & 1))
+        self.draw()
+
+    def draw(self):
+        self.delete('all')
+        s, c = self.size, self.cw / 2.0
+        top = 16
+        self.create_text(c, 7, text=self.label, fill='#c8c8cc',
+                         font=(FONT, 8, 'bold'))
+        self.create_oval(c - s / 2 - 3, top - 3, c + s / 2 + 3, top + s + 3,
+                         fill='#0c0c0e', outline='#4a4a50')
+        self.create_oval(c - s / 2, top, c + s / 2, top + s, fill='#26262b',
+                         outline='#66666e', width=2)
+        cy = top + s / 2.0
+        a = math.radians(self.angle - 90)
+        r = s / 2.0 - 5
+        self.create_line(c + math.cos(a) * r * 0.35, cy + math.sin(a) * r * 0.35,
+                         c + math.cos(a) * r, cy + math.sin(a) * r,
+                         fill='#f0f0f0', width=3, capstyle='round')
+        if self.sub:
+            self.create_text(c, top + s + 9, text=self.sub, fill='#8a8a90',
+                             font=(FONT, 7, 'bold'))
+
+    def turn(self, d, shift=False):
+        self.angle = (self.angle + d * 15) % 360
+        self.draw()
+        if self.on_turn:
+            self.on_turn(d, bool(shift))
+
+    def _press(self, e):
+        self._y, self._moved = e.y, 0
+
+    def _drag(self, e):
+        if self._y is None:
             return
+        dy = self._y - e.y
+        if abs(dy) >= 8:
+            steps = int(dy / 8)
+            self._y -= steps * 8
+            self._moved += abs(steps)
+            for _ in range(abs(steps)):
+                self.turn(1 if steps > 0 else -1, e.state & 1)
+
+    def _release(self, _e):
+        if self._moved == 0 and self.on_press:
+            self.on_press()
+        self._y = None
+
+
+class Chooser(tk.Toplevel):
+    """LCD-style selection list (like INST SELECT / SAMPLE SELECT) with a
+    filter box. Calls on_pick(raw) and closes."""
+
+    def __init__(self, app, title, choices, current, on_pick):
+        super().__init__(app)
+        self.app, self.on_pick = app, on_pick
+        self.choices = choices
+        self.title(title)
+        self.configure(bg=LCD_BG)
+        self.transient(app)
+        tk.Label(self, text=title, bg=LCD_BG, fg=LCD_FG, font=F_LCD_TITLE,
+                 anchor='w').pack(fill='x', padx=10, pady=(8, 2))
+        row = tk.Frame(self, bg=LCD_BG)
+        row.pack(fill='x', padx=10)
+        tk.Label(row, text='Search:', bg=LCD_BG, fg=LCD_DIM,
+                 font=F_LCD_S).pack(side='left')
+        self.q = tk.StringVar()
+        ent = tk.Entry(row, textvariable=self.q, bg='#15171c', fg=LCD_FG,
+                       insertbackground=LCD_FG, relief='flat', font=F_LCD)
+        ent.pack(side='left', fill='x', expand=True, padx=6)
+        self.q.trace_add('write', lambda *a: self._fill())
+        body = tk.Frame(self, bg=LCD_BG)
+        body.pack(fill='both', expand=True, padx=10, pady=6)
+        self.lb = tk.Listbox(body, bg=LCD_BG, fg=LCD_FG, font=F_LCD,
+                             selectbackground='#123d22',
+                             selectforeground=LCD_CURSOR, activestyle='none',
+                             highlightthickness=1, highlightcolor=LCD_BOX,
+                             relief='flat', width=44, height=16)
+        sb = tk.Scrollbar(body, command=self.lb.yview)
+        self.lb.configure(yscrollcommand=sb.set)
+        self.lb.pack(side='left', fill='both', expand=True)
+        sb.pack(side='left', fill='y')
+        tk.Label(self, text='Enter / double-click = select    Esc = cancel',
+                 bg=LCD_TAB, fg=LCD_DIM, font=F_LCD_S).pack(fill='x')
+        self.lb.bind('<Double-Button-1>', lambda e: self.ok())
+        for w in (self, ent, self.lb):
+            w.bind('<Return>', lambda e: self.ok())
+            w.bind('<Escape>', lambda e: self.destroy())
+        ent.bind('<Down>', lambda e: (self.lb.focus_set(), self._move(1)))
+        self._current = current
+        self._fill()
+        self.update_idletasks()
+        x = app.winfo_rootx() + PANEL_X + 110
+        y = app.winfo_rooty() + 120
+        self.geometry('+%d+%d' % (x, y))
+        ent.focus_set()
         try:
-            w = wave.open(src)
-            frames = w.getnframes()
-            rate = w.getframerate()
-            ch = w.getnchannels()
-            width = w.getsampwidth()
-            w.close()
-        except Exception as e:
-            messagebox.showerror('Import WAV', 'Could not read WAV:\n%s' % e)
-            return
-        bank = self.app.bank
-        if bank.buf.get('sample') is None:
-            messagebox.showerror('Import WAV', 'Sample data is not loaded.')
-            return
-        idx = F.find_free_slot(bank.buf['sample'], 'sample')
-        if idx is None:
-            messagebox.showerror('Import WAV', 'No free sample slots.')
-            return
-        sample_dir = os.path.join(bank.path, S.sample_subdir())
-        os.makedirs(sample_dir, exist_ok=True)
-        nums = []
-        for p in (glob.glob(sample_dir + '/*.WAV')
-                  + glob.glob(sample_dir + '/*.wav')):
-            b = os.path.basename(p).split('.')[0]
-            if b.isdigit():
-                nums.append(int(b))
-        # keep the WAV number aligned with the sample index when possible
-        wav_num = idx if idx not in nums else ((max(nums) + 1) if nums else 0)
-        dest = os.path.join(sample_dir, '%04d.WAV' % wav_num)
-        shutil.copy2(src, dest)
-        name = os.path.splitext(os.path.basename(src))[0][:24]
-        F.create_sample_record(bank.buf['sample'], idx, name, frames)
-        bank.mark_dirty('sample')
-        bank.build_wav_map()
-        self.refresh_list()
-        self._select_index(idx)
-        self.app.update_status()
-        if (rate, ch, width) != (48000, 2, 3):
-            messagebox.showwarning(
-                'Import WAV',
-                'Imported "%s" as sample #%d.\n\nNote: this WAV is %d Hz / '
-                '%d ch / %d-byte, while the bank\'s existing samples are '
-                '48000 Hz / 2 ch / 3-byte. The device may play it back '
-                'differently.' % (os.path.basename(dest), idx, rate, ch,
-                                  width))
+            self.grab_set()
+        except tk.TclError:
+            pass
 
-    def new_instrument(self):
-        """Create a fresh, minimal instrument record in the first free slot."""
-        name = simpledialog.askstring('New Instrument', 'Instrument name:',
-                                      initialvalue='NEW INST', parent=self)
-        if not name:
-            return
-        name = name.strip()[:24]
-        if not name:
-            return
-        bank = self.app.bank
-        if bank.buf.get('instrument') is None:
-            messagebox.showerror('New Instrument',
-                                 'Instrument data is not loaded.')
-            return
-        idx = F.find_free_slot(bank.buf['instrument'], 'instrument')
-        if idx is None:
-            messagebox.showerror('New Instrument', 'No free instrument slots.')
-            return
-        F.create_instrument_record(bank.buf['instrument'], idx, name)
-        bank.mark_dirty('instrument')
-        self.refresh_list()
-        self._select_index(idx)
-        self.app.update_status()
+    def _fill(self):
+        q = self.q.get().strip().lower()
+        self.lb.delete(0, 'end')
+        self.items = []
+        for raw, lab in self.choices:
+            if q and q not in lab.lower():
+                continue
+            self.items.append(raw)
+            self.lb.insert('end', lab)
+        if self._current in self.items:
+            i = self.items.index(self._current)
+            self.lb.selection_set(i)
+            self.lb.see(i)
+        elif self.items:
+            self.lb.selection_set(0)
 
-    def update_refs(self, idx):
-        {'sample': self._refs_sample, 'instrument': self._refs_inst,
-         'kit': self._refs_kit, 'category': self._refs_cat}[self.fk](idx)
-
-    def _set_refs(self, text):
-        self.refs.config(state='normal')
-        self.refs.delete('1.0', 'end')
-        self.refs.insert('1.0', text)
-        self.refs.config(state='disabled')
-
-    def _wav_for_sample_idx(self, si):
-        bank = self.app.bank
-        end = F.get_field(bank.buf['sample'],
-                          F.record_offset('sample', si) + 28, 'u32')
-        c = bank.wav_by_frames.get(end + 1)
-        return (c[0] if c else
-                (bank.wav_files[si] if si < len(bank.wav_files) else ''))
-
-    def _refs_sample(self, idx):
-        bank = self.app.bank
-        buf = bank.buf[self.bk]
-        end = F.get_field(buf, F.record_offset('sample', idx) + 28, 'u32')
-        wav = self._wav_for_sample_idx(idx)
-        self._set_refs(
-            'Sample number : 0x%04X (%d)\nWAV file      : %s\n'
-            'End Point     : %d  (frames = %d)'
-            % (F.SAMPLE_USER_BASE + idx, F.SAMPLE_USER_BASE + idx,
-               wav or '(no matching WAV)', end, end + 1))
-
-    def _refs_inst(self, idx):
-        bank = self.app.bank
-        buf = bank.buf[self.bk]
-        base = F.record_offset('instrument', idx)
-        lines = ['Instrument number : 0x%04X (%d)'
-                 % (F.INST_USER_BASE + idx, F.INST_USER_BASE + idx)]
-        for osc, ob in (('OSC1', 0), ('OSC2', 256)):
-            refs = []
-            for b in range(8):
-                sn = F.get_field(buf, base + ob + 116 + 16 * b, 'u16')
-                if sn == 0:
-                    continue
-                sname = wav = ''
-                if F.SAMPLE_USER_BASE <= sn <= F.SAMPLE_USER_END:
-                    si = sn - F.SAMPLE_USER_BASE
-                    sname = F.read_name(bank.buf['sample'], 'sample', si)
-                    w = self._wav_for_sample_idx(si)
-                    wav = (' -> ' + w) if w else ''
-                refs.append('  %s Block %s: #0x%04X %s%s'
-                            % (osc, 'ABCDEFGH'[b], sn, sname, wav))
-            if refs:
-                lines.append(osc + ' sample blocks:')
-                lines.extend(refs)
-        self._set_refs('\n'.join(lines))
-
-    def _refs_kit(self, idx):
-        bank = self.app.bank
-        buf = bank.buf[self.bk]
-        base = F.record_offset('kit', idx)
-        lines = ['Kit number : 0x%03X (%d)'
-                 % (F.KIT_USER_BASE + idx, F.KIT_USER_BASE + idx),
-                 'Pads -> instrument:']
-        for p in range(15):
-            num = F.get_field(buf, base + 640 + 16 * p, 'u16')
-            label = ('PAD%d' % (p + 1)) if p < 10 else \
-                    (('TRG %s' % 'ABCD'[p - 10]) if p < 14 else 'PEDAL')
-            if num == 0:
-                lines.append('  %-6s (empty)' % label)
-            elif F.INST_USER_BASE <= num <= F.INST_USER_END:
-                ii = num - F.INST_USER_BASE
-                iname = F.read_name(bank.buf['instrument'], 'instrument', ii)
-                lines.append('  %-6s #0x%04X  user INST "%s"'
-                             % (label, num, iname))
-            else:
-                lines.append('  %-6s #0x%04X  preset/expansion' % (label, num))
-        self._set_refs('\n'.join(lines))
-
-    def _refs_cat(self, idx):
-        self._set_refs('Category index %d' % idx)
-
-
-class BlockEditDialog(tk.Toplevel):
-    """Editor for one Block-Layout cell: Velocity Bottom, Num Of Round Robin,
-    the block's WAV (shown by name), and Level / Transpose / Tune. Writes to
-    the live instrument buffer on OK; Cancel discards."""
-
-    def __init__(self, parent, app, inst_idx, osc_base, block_index,
-                 layer, rr, on_done):
-        super().__init__(parent)
-        self.app = app
-        self.inst_idx = inst_idx
-        self.osc_base = osc_base
-        self.block_index = block_index
-        self.layer = layer
-        self.rr = rr
-        self.on_done = on_done
-        self.resizable(False, False)
-        self.transient(parent)
-        self.title('Block %s  —  Layer %d · Round Robin %d'
-                   % ('ABCDEFGH'[block_index], layer + 1, rr + 1))
-        self._sample_number = None
-        self._build()
-        self._populate()
-        self.grab_set()
-
-    def _build(self):
-        f = tk.Frame(self)
-        f.pack(fill='both', expand=True, padx=10, pady=8)
-        lf = tk.LabelFrame(f, text='Velocity layer %d' % (self.layer + 1))
-        lf.pack(fill='x', pady=4)
-        tk.Label(lf, text='Velocity Bottom:').grid(row=0, column=0, sticky='w')
-        self.vb_var = tk.IntVar()
-        tk.Spinbox(lf, from_=0, to=127, textvariable=self.vb_var,
-                   width=6).grid(row=0, column=1, sticky='w', padx=4)
-        tk.Label(lf, text='(0 = Off)').grid(row=0, column=2, sticky='w')
-        tk.Label(lf, text='Num Of Round Robin:').grid(row=1, column=0,
-                                                      sticky='w')
-        self.rr_var = tk.IntVar()
-        tk.Spinbox(lf, from_=0, to=7, textvariable=self.rr_var,
-                   width=6).grid(row=1, column=1, sticky='w', padx=4)
-        wf = tk.LabelFrame(f, text='Sample block %s — WAV'
-                           % 'ABCDEFGH'[self.block_index])
-        wf.pack(fill='x', pady=4)
-        self.wav_var = tk.StringVar()
-        tk.Label(wf, textvariable=self.wav_var, anchor='w', width=44,
-                 relief='sunken').grid(row=0, column=0, columnspan=3,
-                                       sticky='ew', padx=2, pady=2)
-        tk.Button(wf, text='Set WAV…', command=self.set_wav).grid(
-            row=1, column=0, sticky='w')
-        tk.Button(wf, text='Clear', command=self.clear_wav).grid(
-            row=1, column=1, sticky='w', padx=4)
-        bf = tk.LabelFrame(f, text='Block tone')
-        bf.pack(fill='x', pady=4)
-        self.level_var = tk.IntVar()
-        self.transpose_var = tk.IntVar()
-        self.tune_var = tk.IntVar()
-        tk.Label(bf, text='Level:').grid(row=0, column=0, sticky='w')
-        tk.Spinbox(bf, from_=0, to=100, textvariable=self.level_var,
-                   width=6).grid(row=0, column=1, sticky='w', padx=4)
-        tk.Label(bf, text='Transpose:').grid(row=0, column=2, sticky='w')
-        tk.Spinbox(bf, from_=-24, to=12, textvariable=self.transpose_var,
-                   width=6).grid(row=0, column=3, sticky='w', padx=4)
-        tk.Label(bf, text='Tune:').grid(row=1, column=0, sticky='w')
-        tk.Spinbox(bf, from_=0, to=100, textvariable=self.tune_var,
-                   width=6).grid(row=1, column=1, sticky='w', padx=4)
-        btns = tk.Frame(f)
-        btns.pack(fill='x', pady=(6, 0))
-        tk.Button(btns, text='OK', command=self.ok).pack(side='right')
-        tk.Button(btns, text='Cancel', command=self.destroy).pack(
-            side='right', padx=4)
-
-    def _populate(self):
-        buf = self.app.bank.buf.get('instrument')
-        rec = F.record_offset('instrument', self.inst_idx)
-        ob = self.osc_base
-        self.vb_var.set(F.get_field(buf, rec + ob + 20 + 8 * self.layer, 'u8'))
-        self.rr_var.set(F.get_field(buf, rec + ob + 21 + 8 * self.layer, 'u8'))
-        bb = rec + ob + 84 + 16 * self.block_index
-        self.level_var.set(F.get_field(buf, bb + 4, 'u8'))
-        self.transpose_var.set(F.get_field(buf, bb + 5, 's8'))
-        self.tune_var.set(F.get_field(buf, bb + 6, 'u8'))
-        self._sample_number = F.get_field(buf, bb, 'u16')
-        self._update_wav_label()
-
-    def _update_wav_label(self):
-        if self._sample_number:
-            lab = self.app.bank.sample_label(self._sample_number)
-            self.wav_var.set('#0x%04X  %s' % (self._sample_number, lab))
-        else:
-            self.wav_var.set('(no WAV — block is empty)')
-
-    def set_wav(self):
-        path = filedialog.askopenfilename(
-            title='Assign WAV',
-            filetypes=[('WAV audio', '*.WAV *.wav'), ('All files', '*.*')])
-        if not path:
-            return
-        sn = self.app.bank.sample_number_for_wav(path)
-        if sn is None:
-            messagebox.showinfo(
-                'WAV is not a bank sample',
-                'Not a sample in this bank yet — import it via the Samples '
-                'tab\'s "Import WAV…" first.\nFile: %s'
-                % os.path.basename(path))
-            return
-        self._sample_number = sn
-        self._update_wav_label()
-
-    def clear_wav(self):
-        self._sample_number = 0
-        self._update_wav_label()
+    def _move(self, d):
+        sel = self.lb.curselection()
+        i = clamp((sel[0] if sel else -1) + d, 0, len(self.items) - 1)
+        self.lb.selection_clear(0, 'end')
+        self.lb.selection_set(i)
+        self.lb.see(i)
 
     def ok(self):
-        bank = self.app.bank
-        buf = bank.buf.get('instrument')
-        if buf is None:
-            self.destroy()
+        sel = self.lb.curselection()
+        if not sel:
             return
-        rec = F.record_offset('instrument', self.inst_idx)
-        ob = self.osc_base
-        F.set_field(buf, rec + ob + 20 + 8 * self.layer, 'u8',
-                    self.vb_var.get())
-        F.set_field(buf, rec + ob + 21 + 8 * self.layer, 'u8',
-                    self.rr_var.get())
-        bb = rec + ob + 84 + 16 * self.block_index
-        F.set_field(buf, bb, 'u16', self._sample_number or 0)
-        F.set_field(buf, bb + 4, 'u8', self.level_var.get())
-        F.set_field(buf, bb + 5, 's8', self.transpose_var.get())
-        F.set_field(buf, bb + 6, 'u8', self.tune_var.get())
-        bank.mark_dirty('instrument')
+        raw = self.items[sel[0]]
         self.destroy()
-        if self.on_done:
-            self.on_done()
+        self.on_pick(raw)
 
 
+class ParamList(tk.Frame):
+    """The LCD's parameter list: label on the left, value in a box on the
+    right, a green cursor on the selected line. One or two columns, scrolls
+    when the page holds more lines than fit."""
+
+    ROW_H = 24
+
+    def __init__(self, parent, app, params, cols=1, label_w=16, value_w=12,
+                 height=None):
+        super().__init__(parent, bg=LCD_BG)
+        self.app, self.params, self.cols = app, params, cols
+        self.rows = []                          # (param, frame, lab, val)
+        self.sel = next((i for i, p in enumerate(params) if p.selectable), -1)
+        self._edit = None
+        canvas = tk.Canvas(self, bg=LCD_BG, highlightthickness=0,
+                           height=height or 10)
+        self.inner = tk.Frame(canvas, bg=LCD_BG)
+        canvas.create_window((0, 0), window=self.inner, anchor='nw')
+        self.canvas = canvas
+        canvas.pack(side='left', fill='both', expand=True)
+        per_col = int(math.ceil(len(params) / float(cols))) if params else 0
+        for i, p in enumerate(params):
+            c, r = (i // per_col, i % per_col) if cols > 1 else (0, i)
+            self._row(p, i, r, c, label_w, value_w)
+        self.inner.update_idletasks()
+        need = self.inner.winfo_reqheight()
+        canvas.configure(scrollregion=(0, 0, self.inner.winfo_reqwidth(), need),
+                         width=self.inner.winfo_reqwidth())
+        if height is None:
+            canvas.configure(height=need)
+        self._scrollable = height is not None and need > height
+        if self._scrollable:
+            sb = tk.Scrollbar(self, command=canvas.yview, width=8)
+            canvas.configure(yscrollcommand=sb.set)
+            sb.pack(side='right', fill='y')
+        for w in (canvas, self.inner):
+            self._bind_scroll(w)
+        self.paint()
+
+    def _bind_scroll(self, w):
+        w.bind('<MouseWheel>', lambda e: self._scroll(-1 if e.delta > 0 else 1))
+        w.bind('<Button-4>', lambda e: self._scroll(-1))
+        w.bind('<Button-5>', lambda e: self._scroll(1))
+
+    def _scroll(self, d):
+        if self._scrollable:
+            self.canvas.yview_scroll(d, 'units')
+
+    def _row(self, p, i, r, c, label_w, value_w):
+        fr = tk.Frame(self.inner, bg=LCD_BG)
+        fr.grid(row=r, column=c, sticky='ew', padx=(4, 10), pady=1)
+        if p.kind == 'header':
+            lab = tk.Label(fr, text=p.label, bg=LCD_BG, fg=LCD_CYAN,
+                           font=F_LCD_S + ('bold',), anchor='w')
+            lab.pack(fill='x', pady=(4, 0))
+            self.rows.append((p, fr, lab, None))
+            self._bind_scroll(fr)
+            self._bind_scroll(lab)
+            return
+        lab = tk.Label(fr, text=p.label, bg=LCD_BG, fg=p.color or LCD_FG,
+                       font=F_LCD, anchor='w', width=label_w, padx=4)
+        lab.pack(side='left')
+        val = tk.Label(fr, text='', bg=LCD_BG, fg=LCD_FG, font=F_LCD,
+                       width=p.width or value_w, anchor='center',
+                       highlightthickness=1, highlightbackground=LCD_BOX)
+        if p.kind == 'info':
+            val.configure(highlightthickness=0, fg=LCD_DIM, anchor='w', width=0)
+            try:
+                empty = p.get() == ''
+            except Exception:
+                empty = False
+            if empty:
+                lab.configure(width=0)
+        elif p.kind in ('pick', 'name'):
+            val.configure(anchor='w', padx=4)
+        val.pack(side='left', padx=(2, 0))
+        self.rows.append((p, fr, lab, val))
+        for w in (fr, lab, val):
+            w.bind('<Button-1>', lambda e, k=i: self.select(k))
+            w.bind('<Double-Button-1>', lambda e, k=i: (self.select(k),
+                                                        self.enter()))
+        for w in (fr, lab):
+            self._bind_scroll(w)
+        # wheel over the highlighted value changes it; elsewhere it scrolls
+        val.bind('<MouseWheel>', lambda e, k=i: self._wheel_val(
+            k, 1 if e.delta > 0 else -1, e.state & 1))
+        val.bind('<Button-4>', lambda e, k=i: self._wheel_val(k, 1, e.state & 1))
+        val.bind('<Button-5>', lambda e, k=i: self._wheel_val(k, -1, e.state & 1))
+
+    def _wheel_val(self, k, d, shift):
+        if k == self.sel:
+            self.nudge(d, shift)
+        else:
+            self._scroll(-d)
+
+    def paint(self):
+        for i, (p, fr, lab, val) in enumerate(self.rows):
+            if val is None:
+                continue
+            on = (i == self.sel)
+            lab.configure(fg=LCD_CURSOR if on else (p.color or LCD_FG))
+            try:
+                txt = p.display()
+            except Exception as e:                       # never crash the LCD
+                txt = '?? %s' % e
+            wmax = int(val.cget('width'))
+            if p.kind != 'info' and len(txt) > wmax - 1:
+                txt = txt[:wmax - 2] + '\u2026'
+            val.configure(text=txt)
+            if p.kind != 'info':
+                val.configure(highlightbackground=LCD_CURSOR if on else LCD_BOX,
+                              fg=LCD_CURSOR if on else LCD_FG)
+            fr.configure(bg='#0b2414' if on else LCD_BG)
+            lab.configure(bg='#0b2414' if on else LCD_BG)
+
+    def selected(self):
+        return self.params[self.sel] if 0 <= self.sel < len(self.params) else None
+
+    def select(self, k):
+        if 0 <= k < len(self.params) and self.params[k].selectable:
+            self.sel = k
+            self.paint()
+            self._see(k)
+
+    def _see(self, k):
+        if not self._scrollable:
+            return
+        fr = self.rows[k][1]
+        self.inner.update_idletasks()
+        y0, y1 = fr.winfo_y(), fr.winfo_y() + fr.winfo_height()
+        total = max(1, self.inner.winfo_reqheight())
+        top, bot = [f * total for f in self.canvas.yview()]
+        if y0 < top:
+            self.canvas.yview_moveto(y0 / float(total))
+        elif y1 > bot:
+            self.canvas.yview_moveto((y1 - (bot - top)) / float(total))
+
+    def move(self, d):
+        k = self.sel
+        for _ in range(len(self.params)):
+            k += d
+            if not 0 <= k < len(self.params):
+                return
+            if self.params[k].selectable:
+                self.select(k)
+                return
+
+    def nudge(self, d, shift=False):
+        p = self.selected()
+        if p is None:
+            return
+        steps = d * (p.big if shift and p.kind == 'num' else 1)
+        if p.nudge(steps):
+            self.app.after_param_change(p)
+
+    def enter(self):
+        p = self.selected()
+        if p is None:
+            return
+        if p.kind == 'action':
+            p.action()
+        elif p.kind == 'enum':
+            if len(p.opts) == 2:
+                p.nudge(1 if p.get() == p.opts[0][0] else -1)
+                self.app.after_param_change(p)
+            else:
+                Chooser(self.app, p.label, p.opts, p.get(),
+                        lambda v, p=p: (p.set(v), self.app.after_param_change(p)))
+        elif p.kind == 'pick':
+            Chooser(self.app, p.label, p.choices(), p.get(),
+                    lambda v, p=p: (p.set(v), self.app.after_param_change(p)))
+        elif p.kind in ('num', 'name'):
+            self._inline_edit(p)
+
+    def _inline_edit(self, p):
+        _p, fr, lab, val = self.rows[self.sel]
+        var = tk.StringVar(value=p.get() if p.kind == 'name' else
+                           (p.fmt(p.get()) if p.fmt and p.parse else str(p.get())))
+        ent = tk.Entry(fr, textvariable=var, bg='#15171c', fg=LCD_CURSOR,
+                       insertbackground=LCD_CURSOR, font=F_LCD, relief='flat',
+                       width=(p.size if p.kind == 'name' else val.cget('width')))
+        val.pack_forget()
+        ent.pack(side='left', padx=(2, 0))
+        ent.focus_set()
+        ent.select_range(0, 'end')
+        done = {'x': False}
+
+        def commit(save=True):
+            if done['x']:
+                return
+            done['x'] = True
+            if save:
+                s = var.get()
+                try:
+                    if p.kind == 'name':
+                        p.set(s[:p.size])
+                    else:
+                        raw = p.parse(s) if p.parse else int(float(s))
+                        p.set(clamp(raw, p.lo, p.hi))
+                except (ValueError, TypeError):
+                    self.app.bell()
+            ent.destroy()
+            val.pack(side='left', padx=(2, 0))
+            self.app.focus_set()
+            self.app.after_param_change(p)
+
+        ent.bind('<Return>', lambda e: commit(True))
+        ent.bind('<KP_Enter>', lambda e: commit(True))
+        ent.bind('<Escape>', lambda e: commit(False))
+        ent.bind('<FocusOut>', lambda e: commit(True))
+        self._edit = ent
+        self._commit = commit
+
+
+class LcdList(tk.Frame):
+    """A selectable LCD record list (KIT list, SAMPLE list ...)."""
+
+    def __init__(self, parent, items, current, on_select, height=8):
+        super().__init__(parent, bg=LCD_BG)
+        self.items = [raw for raw, _ in items]
+        self.on_select = on_select
+        self.lb = tk.Listbox(self, bg=LCD_BG, fg=LCD_FG, font=F_LCD,
+                             selectbackground='#123d22',
+                             selectforeground=LCD_CURSOR, activestyle='none',
+                             highlightthickness=1, highlightbackground=LCD_BOX,
+                             highlightcolor=LCD_BOX, relief='flat',
+                             height=height, exportselection=False)
+        sb = tk.Scrollbar(self, command=self.lb.yview, width=8)
+        self.lb.configure(yscrollcommand=sb.set)
+        self.lb.pack(side='left', fill='both', expand=True)
+        sb.pack(side='left', fill='y')
+        for _raw, lab in items:
+            self.lb.insert('end', lab)
+        self.show(current)
+        self.lb.bind('<<ListboxSelect>>', self._sel)
+
+    def show(self, raw):
+        if raw in self.items:
+            i = self.items.index(raw)
+            self.lb.selection_clear(0, 'end')
+            self.lb.selection_set(i)
+            self.lb.see(i)
+
+    def _sel(self, _e):
+        s = self.lb.curselection()
+        if s:
+            self.on_select(self.items[s[0]])
+
+
+# ------------------------------------------------------------ pages --------
+class Page:
+    """One LCD screen. Subclasses build widgets in render(); the default
+    knob / cursor handling drives self.plist."""
+    tab = ''
+    title = ''
+
+    def __init__(self, app):
+        self.app = app
+        self.plist = None
+
+    @property
+    def bank(self):
+        return self.app.bank
+
+    def params(self):
+        return []
+
+    def render(self, body):
+        ps = self.params()
+        if ps:
+            self.plist = ParamList(body, self.app, ps, height=self.app.LCD_BODY_H)
+            self.plist.pack(fill='both', expand=True)
+
+    def header_extra(self, hdr):
+        pass
+
+    def value(self, d, shift=False):
+        if self.plist:
+            self.plist.nudge(d, shift)
+
+    def enter(self):
+        if self.plist:
+            self.plist.enter()
+
+    def cursor(self, d):
+        if self.plist:
+            self.plist.move(d)
+
+    def refresh(self):
+        if self.plist:
+            self.plist.paint()
+
+    # -- field helpers -------------------------------------------------
+    def fld(self, bk, idx, off, label, kind='u8', **kw):
+        """Param bound to a byte field of record *idx* in buffer *bk*."""
+        fk = Bank.FORM_KIND[bk]
+        base = F.record_offset(fk, idx)
+        app = self.app
+        storage = 'u8' if kind == 'enum' else kind
+        ptype = {'enum': 'enum', 'name': 'name'}.get(kind, 'num')
+        if 'opts' in kw:
+            ptype = 'enum'
+            storage = 'u8' if kind in ('enum', 'u8') else kind
+        rng = {'u8': (0, 255), 's8': (-128, 127), 'u16': (0, 65535),
+               's16': (-32768, 32767), 'u32': (0, 0xFFFFFFFF)}.get(storage,
+                                                                 (0, 0))
+        kw.setdefault('lo', rng[0])
+        kw.setdefault('hi', rng[1])
+
+        def get():
+            return F.get_field(app.bank.buf[bk], base + off, storage,
+                               kw.get('size', 24))
+
+        def put(v):
+            F.set_field(app.bank.buf[bk], base + off, storage, v,
+                        kw.get('size', 24))
+            app.bank.mark_dirty(bk)
+
+        return Param(label, ptype, get=get, set=put, **kw)
+
+
+def _list_title(n):
+    return n
+
+
+# ---- KIT mode -------------------------------------------------------------
+class KitTopPage(Page):
+    tab = 'TOP'
+    title = 'KIT'
+
+    def render(self, body):
+        app = self.app
+        k = app.kit_idx
+        top = tk.Frame(body, bg=LCD_BG)
+        top.pack(fill='x', padx=6, pady=(4, 2))
+        box = tk.Frame(top, bg='#1a1d24', highlightthickness=1,
+                       highlightbackground=LCD_BOX)
+        box.pack(side='left')
+        tk.Label(box, text='U%03d' % (k + 1), bg='#1a1d24', fg=LCD_FG,
+                 font=F_LCD_BIG, padx=8).pack()
+        right = tk.Frame(top, bg=LCD_BG)
+        right.pack(side='left', fill='both', expand=True, padx=10)
+        name = F.read_name(self.bank.buf['kit'], 'kit', k) if \
+            self.bank.is_loaded('kit') else '(no kit file)'
+        tk.Label(right, text=name or '(no name)', bg=LCD_BG, fg=LCD_FG,
+                 font=F_LCD_NAME, anchor='w').pack(fill='x')
+        lvl = self.bank.buf['kit'][F.record_offset('kit', k) + 24] if \
+            self.bank.is_loaded('kit') else 0
+        tk.Label(right, text='User KIT %d of 100    KIT Level %d' % (k + 1, lvl),
+                 bg=LCD_BG, fg=LCD_DIM, font=F_LCD_S, anchor='w').pack(fill='x')
+        tk.Label(right, text='Click a pad to edit it, or press EDIT.',
+                 bg=LCD_BG, fg=LCD_CYAN, font=F_LCD_S, anchor='w').pack(fill='x')
+        items = []
+        if self.bank.is_loaded('kit'):
+            for i in range(F.KIT_COUNT):
+                nm = F.read_name(self.bank.buf['kit'], 'kit', i)
+                ok = F.is_valid(self.bank.buf['kit'], 'kit', i)
+                items.append((i, 'U%03d  %s%s' % (i + 1, nm,
+                                                  '' if ok else '  [empty]')))
+        self.list = LcdList(body, items, k, app.set_kit, height=9)
+        self.list.pack(fill='both', expand=True, padx=6, pady=4)
+
+    def value(self, d, shift=False):
+        self.app.set_kit(clamp(self.app.kit_idx + d * (10 if shift else 1),
+                               0, F.KIT_COUNT - 1))
+
+    def cursor(self, d):
+        self.value(d)
+
+    def enter(self):
+        self.app.goto_page(1)
+
+
+class KitEditPage(Page):
+    tab = 'KIT'
+    title = 'KIT EDIT'
+
+    def params(self):
+        k = self.app.kit_idx
+        return [
+            self.fld('kit', k, 0, 'Name', 'name', size=24, width=24),
+            self.fld('kit', k, 24, 'KIT Level', 'u8', lo=0, hi=100),
+            self.fld('kit', k, 25, 'BPM Base Pad#', opts=[(0xFF, 'No Assign')] +
+                     PAD_OPTS),
+            Param('', 'header'),
+            Param('More KIT settings are on the other pages:', 'header'),
+            Param('CC PAD  FOOT SW  PEDAL  EQ  IFX  MFX', 'header'),
+            Param('(turn the PAGE knob or click the tabs below)', 'header'),
+        ]
+
+
+class PadEditPage(Page):
+    tab = 'PAD'
+    title = 'PAD EDIT'
+
+    def header_extra(self, hdr):
+        tk.Label(hdr, text='EDIT: copy / paste pad', bg=LCD_BG, fg=LCD_DIM,
+                 font=F_LCD_S).pack(side='right', padx=6)
+
+    def params(self):
+        app, k, p = self.app, self.app.kit_idx, self.app.pad_idx
+        base = 640 + 16 * p
+        inst = self.fld('kit', k, base, 'INST', 'u16', lo=0, hi=F.INST_EXP_END)
+        inst.kind = 'pick'
+        inst.width = 26
+        inst.choices = app.inst_choices
+        inst.fmt = lambda v: '[%s]' % app.bank.inst_label(v)
+        inst.rebuild = True
+        kind_line = Param(app.pad_sound_type(p), 'info', get=lambda: '',
+                          color=app.pad_led(p))
+        padsel = Param('PAD#', 'enum', get=lambda: app.pad_idx,
+                       set=app.select_pad_silent, opts=PAD_OPTS, rebuild=True)
+        return [
+            padsel, inst, kind_line,
+            self.fld('kit', k, base + 4, 'PAD Level', 'u8', lo=0, hi=100,
+                     fmt=lambda v: '%03d' % v),
+            self.fld('kit', k, base + 5, 'Pan', 's8', lo=-16, hi=16, fmt=fmt_pan),
+            self.fld('kit', k, base + 9, 'PAD Mode', opts=F.PAD_MODE),
+            self.fld('kit', k, base + 6, 'Pitch Offset', 's16', lo=-2400,
+                     hi=1200, step=1, big=100, fmt=fmt_cents, parse=parse_cents),
+            self.fld('kit', k, base + 8, 'IFX Assign', opts=F.EQ_DEST),
+            Param('More (not on the device\'s PAD page)', 'header'),
+            self.fld('kit', k, base + 10, 'Decay Offset', 's8', lo=-100, hi=0),
+            self.fld('kit', k, base + 11, 'OSC1 Output', opts=F.OSC_ROUTE),
+            self.fld('kit', k, base + 12, 'OSC2 Output', opts=F.OSC_ROUTE),
+            self.fld('kit', k, base + 14, 'Fixed Velocity', 'u8', lo=0, hi=127,
+                     fmt=lambda v: 'Off' if v == 0 else str(v)),
+            self.fld('kit', k, base + 13, 'Trigger Reserve', opts=F.ONOFF),
+        ]
+
+    def enter_edit(self):
+        """EDIT on this page: copy / paste the whole pad (16 bytes)."""
+        app = self.app
+        choice = messagebox.askyesnocancel(
+            'PAD Copy / Paste',
+            'Yes = copy %s to the clipboard\nNo = paste the clipboard onto %s'
+            % (PAD_LONG[app.pad_idx], PAD_LONG[app.pad_idx]), parent=app)
+        o = F.record_offset('kit', app.kit_idx) + 640 + 16 * app.pad_idx
+        buf = app.bank.buf['kit']
+        if choice is True:
+            app.pad_clip = bytes(buf[o:o + 16])
+            app.flash('Copied %s' % PAD_LONG[app.pad_idx])
+        elif choice is False:
+            if not app.pad_clip:
+                app.flash('Clipboard is empty')
+                return
+            buf[o:o + 16] = app.pad_clip
+            app.bank.mark_dirty('kit')
+            app.after_param_change(None, rebuild=True)
+
+
+class CcPadPage(Page):
+    tab = 'CC'
+    title = 'KIT EDIT / CC PAD'
+
+    def render(self, body):
+        k = self.app.kit_idx
+        f = self.fld
+
+        def tr(i):
+            p = f('kit', k, 120 + i, 'Transpose CC%d' % (i + 1), 's8',
+                  lo=CC_TRANSPOSE_OFF, hi=12,
+                  fmt=lambda v: 'Off' if v == CC_TRANSPOSE_OFF else '%+d' % v)
+            return p
+        ps = [Param('TRANS (Transpose)', 'header'),
+              f('kit', k, 42, 'Transpose', opts=F.ONOFF)] + \
+            [tr(i) for i in range(4)] + \
+            [Param('NOTE (Note Delay)', 'header'),
+             f('kit', k, 124, 'Note Delay', opts=F.ONOFF)] + \
+            [f('kit', k, 125 + i, 'Delay CC%d' % (i + 1), opts=F.NOTE_DELAY)
+             for i in range(4)] + \
+            [f('kit', k, 129, 'Length', 'u8', lo=1, hi=4)] + \
+            [f('kit', k, 130 + i, 'Rhythm Pattern %d' % (i + 1), 'u8', lo=1, hi=9)
+             for i in range(5)] + \
+            [Param('MFX (CC effect)', 'header'),
+             f('kit', k, 50, 'Effect', opts=F.ONOFF),
+             f('kit', k, 51, 'Param1 Offset', 's8', lo=-100, hi=100,
+               fmt=fmt_signed),
+             f('kit', k, 52, 'Param2 Offset', 's8', lo=-100, hi=100,
+               fmt=fmt_signed),
+             f('kit', k, 53, 'Effect Assign', 'u8', lo=0, hi=8),
+             f('kit', k, 56, 'Effect Transition', 'u8', lo=0, hi=100),
+             Param('FILTER', 'header'),
+             f('kit', k, 46, 'Filter', opts=F.ONOFF),
+             f('kit', k, 47, 'Cutoff Offset', 's8', lo=-100, hi=100,
+               fmt=fmt_signed),
+             f('kit', k, 48, 'Resonance Offset', 's8', lo=-100, hi=100,
+               fmt=fmt_signed),
+             f('kit', k, 49, 'Filter Assign', 'u8', lo=0, hi=8),
+             f('kit', k, 55, 'Filter Transition', 'u8', lo=0, hi=100),
+             f('kit', k, 54, 'Transition', 'u8', lo=0, hi=100),
+             Param('Pads controlled by the CC pads', 'header')] + \
+            [f('kit', k, 60 + 4 * i, PAD_LONG[i], opts=F.ONOFF)
+             for i in range(15)]
+        self.plist = ParamList(body, self.app, ps, label_w=16, value_w=14,
+                               height=self.app.LCD_BODY_H)
+        self.plist.pack(fill='both', expand=True)
+
+
+class FootSwPage(Page):
+    tab = 'F.SW'
+    title = 'KIT EDIT / Foot SW'
+
+    def params(self):
+        k, f = self.app.kit_idx, self.fld
+        ps = []
+        for s in range(2):
+            b = 180 + 8 * s
+            ps += [Param('Foot SW %d' % (s + 1), 'header'),
+                   f('kit', k, b, 'Function', opts=F.SWITCH_FUNC, width=18),
+                   f('kit', k, b + 1, 'Polarity', opts=F.POLARITY),
+                   f('kit', k, b + 2, 'Exchange PAD 1', opts=PAD_OPTS),
+                   f('kit', k, b + 3, 'Exchange PAD 2', opts=PAD_OPTS)]
+        return ps
+
+
+class PedalPage(Page):
+    tab = 'PEDAL'
+    title = 'KIT EDIT / Exp Pedal'
+
+    def params(self):
+        k, f = self.app.kit_idx, self.fld
+        return [
+            f('kit', k, 196, 'Function', opts=F.PEDAL_FUNC, width=16),
+            f('kit', k, 197, 'Min', 's8', lo=-100, hi=100),
+            f('kit', k, 198, 'Max', 's8', lo=-100, hi=100),
+            f('kit', k, 199, 'Curve', opts=F.CURVE7),
+            f('kit', k, 202, 'Polarity', opts=F.POLARITY),
+            f('kit', k, 200, 'Pedal PAD', opts=PAD_OPTS),
+            Param('PAD Exchange', 'header'),
+            f('kit', k, 201, 'PAD Exchange', opts=F.ONOFF),
+            f('kit', k, 203, 'Position', 'u8', lo=1, hi=99),
+            f('kit', k, 204, 'Exchange PAD 1', opts=PAD_OPTS),
+            f('kit', k, 205, 'Exchange PAD 2', opts=PAD_OPTS),
+        ]
+
+
+class EqPage(Page):
+    tab = 'EQ'
+    title = 'KIT EDIT / EQ'
+
+    def render(self, body):
+        k, f = self.app.kit_idx, self.fld
+        ps = []
+        for base, tag in ((212, 'IFX1 EQ'), (228, 'IFX2 EQ'), (244, 'Main EQ')):
+            ps += [Param(tag, 'header'),
+                   f('kit', k, base, 'EQ', opts=F.ONOFF),
+                   f('kit', k, base + 1, 'Input Trim', 'u8', lo=0, hi=100),
+                   f('kit', k, base + 2, 'Output Level', 'u8', lo=0, hi=200),
+                   f('kit', k, base + 3, 'Low Freq', 'u8', lo=0, hi=96),
+                   f('kit', k, base + 4, 'Low Gain', 's8', lo=-36, hi=36,
+                     fmt=lambda v: '%+.1fdB' % (v / 2.0)),
+                   f('kit', k, base + 5, 'Mid Freq', 'u8', lo=0, hi=96),
+                   f('kit', k, base + 6, 'Mid Gain', 's8', lo=-36, hi=36,
+                     fmt=lambda v: '%+.1fdB' % (v / 2.0)),
+                   f('kit', k, base + 7, 'Mid Q', 'u8', lo=0, hi=95),
+                   f('kit', k, base + 8, 'High Freq', 'u8', lo=0, hi=96),
+                   f('kit', k, base + 9, 'High Gain', 's8', lo=-36, hi=36,
+                     fmt=lambda v: '%+.1fdB' % (v / 2.0))]
+        self.plist = ParamList(body, self.app, ps, label_w=16, value_w=14,
+                               height=self.app.LCD_BODY_H)
+        self.plist.pack(fill='both', expand=True)
+
+
+def fx_block_params(page, k, eb, sb, tag, trim_hi=100):
+    """Header + on/off, type, trim, level and the named parameters of the
+    current effect type (names from MPS10_MIDIFXimp.txt)."""
+    f = page.fld
+    t = page.app.bank.buf['kit'][F.record_offset('kit', k) + eb + 3]
+    ps = [Param(tag, 'header'),
+          f('kit', k, eb, 'On/Off', opts=F.ONOFF),
+          f('kit', k, eb + 3, 'Type', opts=FX_OPTS, width=22, rebuild=True),
+          f('kit', k, eb + 1, 'Input Trim', 'u8', lo=0, hi=trim_hi),
+          f('kit', k, eb + 2, 'Output Level', 'u8', lo=0, hi=100)]
+    named = P.FX_TYPES.get(t, ('', '', {}))[2] if P else {}
+    for idx in sorted(named, key=lambda i: (named[i][1] == 0, named[i][1], i)):
+        pname, knob = named[idx]
+        lab = ('★ ' if knob else '   ') + pname
+        ps.append(f('kit', k, sb + 2 * (idx - 1), lab, 'u16', lo=0, hi=65535))
+    return ps
+
+
+class IfxPage(Page):
+    tab = 'IFX'
+    title = 'KIT EDIT / Insert FX'
+
+    def render(self, body):
+        k = self.app.kit_idx
+        ps = fx_block_params(self, k, 260, 272, 'IFX1') + \
+            fx_block_params(self, k, 336, 348, 'IFX2')
+        ps.append(Param('★ = shown as a knob on the device; values are raw',
+                        'header'))
+        self.plist = ParamList(body, self.app, ps, label_w=16, value_w=14,
+                               height=self.app.LCD_BODY_H)
+        self.plist.pack(fill='both', expand=True)
+
+
+class MfxPage(Page):
+    tab = 'MFX'
+    title = 'KIT EDIT / Main FX'
+
+    def render(self, body):
+        k = self.app.kit_idx
+        ps = fx_block_params(self, k, 412, 424, 'MFX (Master)') + \
+            fx_block_params(self, k, 488, 500, 'REVERB') + \
+            fx_block_params(self, k, 564, 576, 'FILTER')
+        self.plist = ParamList(body, self.app, ps, label_w=16, value_w=14,
+                               height=self.app.LCD_BODY_H)
+        self.plist.pack(fill='both', expand=True)
+
+
+# ---- INST mode ------------------------------------------------------------
+class InstBase(Page):
+    def ok(self):
+        return self.app.inst_idx is not None and \
+            self.bank.is_loaded('instrument')
+
+    def osc_base(self):
+        return F.OSC1_BASE if self.app.osc == 0 else F.OSC2_BASE
+
+    def header_extra(self, hdr):
+        for i, (name, col) in reversed(list(enumerate(
+                (('OSC1', LCD_ORANGE), ('OSC2', LCD_PURPLE))))):
+            on = (self.app.osc == i)
+            lab = tk.Label(hdr, text=' %s ' % name, font=F_LCD_S + ('bold',),
+                           bg=col if on else LCD_TAB,
+                           fg='#000000' if on else LCD_DIM, cursor='hand2')
+            lab.pack(side='right', padx=2)
+            lab.bind('<Button-1>', lambda e, i=i: self.app.set_osc(i))
+        if self.ok():
+            nm = F.read_name(self.bank.buf['instrument'], 'instrument',
+                             self.app.inst_idx)
+            tk.Label(hdr, text='[%s]' % nm, bg=LCD_BG, fg=LCD_DIM,
+                     font=F_LCD_S).pack(side='left', padx=6)
+
+    def no_inst(self, body):
+        app = self.app
+        num = app.pad_inst_number(app.pad_idx)
+        kind = Bank.inst_kind(num)
+        msg = {'off': '%s has no INST assigned.',
+               'preset': '%s plays a preset INST (built into the MPS-10).\n'
+                         'Presets cannot be edited from a bank export.',
+               'expansion': '%s plays an expansion INST, which is not part '
+                            'of this bank.'}.get(kind, '%s')
+        tk.Label(body, text=msg % PAD_LONG[app.pad_idx], bg=LCD_BG, fg=WARN,
+                 font=F_LCD, justify='left', anchor='w').pack(fill='x', padx=8,
+                                                              pady=(10, 6))
+        ps = [Param('Edit user INST', 'pick', get=lambda: app.inst_idx,
+                    set=app.set_inst, choices=app.user_inst_choices,
+                    fmt=lambda v: '(choose)' if v is None else
+                    F.read_name(app.bank.buf['instrument'], 'instrument', v),
+                    rebuild=True, width=24),
+              Param('New INST...', 'action', action=app.new_instrument,
+                    fmt=lambda: 'create'),
+              Param('PAD#', 'enum', get=lambda: app.pad_idx,
+                    set=app.select_pad_silent, opts=PAD_OPTS, rebuild=True)]
+        self.plist = ParamList(body, app, ps)
+        self.plist.pack(fill='both', expand=True)
+
+
+class InstTopPage(InstBase):
+    tab = 'INST'
+    title = 'INST'
+
+    def header_extra(self, hdr):
+        if self.ok():
+            Page.header_extra(self, hdr)
+
+    def render(self, body):
+        if not self.ok():
+            return self.no_inst(body)
+        app, i, f = self.app, self.app.inst_idx, self.fld
+        num = F.INST_USER_BASE + i
+        pad_num = app.pad_inst_number(app.pad_idx)
+        if pad_num == num:
+            where = '%s plays this INST' % PAD_LONG[app.pad_idx]
+            assign = []
+        else:
+            where = '%s plays %s' % (PAD_LONG[app.pad_idx],
+                                     app.bank.inst_label(pad_num))
+            assign = [Param('Assign to %s' % PAD_LONG[app.pad_idx], 'action',
+                            action=app.assign_inst_to_pad,
+                            fmt=lambda: 'assign')]
+        ps = [Param('PAD#', 'enum', get=lambda: app.pad_idx,
+                    set=app.select_pad_follow, opts=PAD_OPTS, rebuild=True),
+              Param('INST', 'pick', get=lambda: app.inst_idx, set=app.set_inst,
+                    choices=app.user_inst_choices, rebuild=True, width=24,
+                    fmt=lambda v: '[%s]' % F.read_name(
+                        app.bank.buf['instrument'], 'instrument', v)),
+              Param(where, 'info', get=lambda: '', color=LCD_CYAN)] + assign + [
+              f('instrument', i, 0, 'Name', 'name', size=24, width=24),
+              f('instrument', i, 24, 'Level', 'u8', lo=0, hi=100,
+                fmt=lambda v: '%03d' % v),
+              f('instrument', i, 25, 'Transpose', 's8', lo=-24, hi=12,
+                fmt=fmt_signed),
+              f('instrument', i, 26, 'BPM Refer to', opts=F.BPM_BASE_BLOCK,
+                width=14),
+              f('instrument', i, 27, 'OSC2', opts=F.ONOFF),
+              Param('Category', 'pick', get=f('instrument', i, 28, '').get,
+                    set=f('instrument', i, 28, '').set,
+                    choices=lambda: app.category_choices('instcategory'),
+                    fmt=lambda v: app.bank.category_name('instcategory', v))]
+        for osc, ob, col in (('OSC1', F.OSC1_BASE, LCD_ORANGE),
+                             ('OSC2', F.OSC2_BASE, LCD_PURPLE)):
+            ps += [Param(osc, 'header'),
+                   f('instrument', i, ob + 2, '%s Level' % osc, 'u8', lo=0,
+                     hi=100, color=col),
+                   f('instrument', i, ob + 3, '%s M.Tune' % osc,
+                     opts=[(0, 'Disable'), (1, 'Enable')], color=col),
+                   f('instrument', i, ob + 0, '%s Trigger' % osc,
+                     opts=F.TRIGGER_TYPE, color=col),
+                   f('instrument', i, ob + 1, '%s Mono/Poly' % osc,
+                     opts=F.MONO_POLY, color=col)]
+        ps += [Param('New INST...', 'action', action=app.new_instrument,
+                     fmt=lambda: 'create')]
+        self.plist = ParamList(body, app, ps, height=app.LCD_BODY_H,
+                               label_w=17)
+        self.plist.pack(fill='both', expand=True)
+
+
+class VelocityPage(InstBase):
+    tab = 'VELOCITY'
+    title = 'Velocity'
+
+    def render(self, body):
+        if not self.ok():
+            return self.no_inst(body)
+        i, ob, f = self.app.inst_idx, self.osc_base(), self.fld
+        ps = [f('instrument', i, ob + 4, 'V Response', opts=F.ONOFF),
+              f('instrument', i, ob + 5, 'Velocity 1', 'u8', lo=1, hi=127),
+              f('instrument', i, ob + 8, 'Level 1', 'u8', lo=0, hi=100),
+              f('instrument', i, ob + 11, 'Curve A', opts=F.CURVE7),
+              f('instrument', i, ob + 6, 'Velocity 2', 'u8', lo=1, hi=127),
+              f('instrument', i, ob + 9, 'Level 2', 'u8', lo=0, hi=100),
+              f('instrument', i, ob + 12, 'Curve B', opts=F.CURVE7),
+              f('instrument', i, ob + 7, 'Velocity 3', 'u8', lo=1, hi=127),
+              f('instrument', i, ob + 10, 'Level 3', 'u8', lo=0, hi=100)]
+        row = tk.Frame(body, bg=LCD_BG)
+        row.pack(fill='both', expand=True)
+        self.plist = ParamList(row, self.app, ps, label_w=11, value_w=7)
+        self.plist.pack(side='left', fill='y', anchor='n')
+        self.graph = tk.Canvas(row, width=200, height=200, bg=LCD_BG,
+                               highlightthickness=0)
+        self.graph.pack(side='left', padx=6, pady=6, anchor='n')
+        self.draw_graph()
+
+    def refresh(self):
+        Page.refresh(self)
+        if self.ok():
+            self.draw_graph()
+
+    def draw_graph(self):
+        g = self.graph
+        g.delete('all')
+        buf = self.bank.buf['instrument']
+        o = F.record_offset('instrument', self.app.inst_idx) + self.osc_base()
+        on = buf[o + 4]
+        v = [buf[o + 5], buf[o + 6], buf[o + 7]]
+        lv = [buf[o + 8], buf[o + 9], buf[o + 10]]
+        ca, cb = buf[o + 11], buf[o + 12]
+        x0, y0, w, h = 22, 8, 170, 170
+        g.create_rectangle(x0, y0, x0 + w, y0 + h, outline=LCD_BOX)
+        for q in (0.25, 0.5, 0.75):
+            g.create_line(x0 + w * q, y0, x0 + w * q, y0 + h, fill='#1c1f26')
+            g.create_line(x0, y0 + h * q, x0 + w, y0 + h * q, fill='#1c1f26')
+        g.create_text(x0 + w, y0 + h + 10, text='Velocity', anchor='e',
+                      fill=LCD_DIM, font=F_LCD_S)
+        g.create_text(x0 - 4, y0, text='Lvl', anchor='ne', fill=LCD_DIM,
+                      font=F_LCD_S)
+
+        def xy(vel, lvl):
+            return (x0 + w * (vel - 1) / 126.0, y0 + h * (1 - lvl / 100.0))
+        col = LCD_ORANGE if self.app.osc == 0 else LCD_PURPLE
+        if not on:
+            g.create_line(x0, y0, x0 + w, y0, fill=col, width=2)
+            g.create_text(x0 + w / 2, y0 + h / 2, text='V Response Off',
+                          fill=LCD_DIM, font=F_LCD_S)
+            return
+        pts = [xy(1, lv[0]), xy(v[0], lv[0])]
+        for (va, la, vb, lb, c) in ((v[0], lv[0], v[1], lv[1], ca),
+                                    (v[1], lv[1], v[2], lv[2], cb)):
+            for s in range(1, 21):
+                t = s / 20.0
+                pts.append(xy(va + (vb - va) * t, la + (lb - la) * curve_y(t, c)))
+        pts.append(xy(127, lv[2]))
+        g.create_line(*[c for p in pts for c in p], fill=col, width=2)
+        for n in range(3):
+            x, y = xy(v[n], lv[n])
+            g.create_rectangle(x - 4, y - 4, x + 4, y + 4, fill=LCD_ORANGE
+                               if n == 1 else col, outline='')
+            g.create_text(x + 6, y - 8, text=str(n + 1), fill=LCD_FG,
+                          font=F_LCD_S)
+
+
+class BlockLayoutPage(InstBase):
+    tab = 'LAYOUT'
+    title = 'Block Layout'
+
+    def layout(self):
+        rec = F.record_offset('instrument', self.app.inst_idx)
+        return F.osc_block_layout(self.bank.buf['instrument'], rec,
+                                  self.osc_base())
+
+    def render(self, body):
+        if not self.ok():
+            return self.no_inst(body)
+        app, i, ob, f = self.app, self.app.inst_idx, self.osc_base(), self.fld
+        lay = app.layer
+        rows = self.layout()
+        cells = rows[lay]['cells']
+        if cells and app.block not in [c[2] for c in cells]:
+            app.block = cells[0][2]
+        bb = ob + 84 + 16 * app.block
+        blocks = [(c[2], 'Block %s' % c[1]) for c in cells] or \
+            [(app.block, 'Block %s' % 'ABCDEFGH'[app.block])]
+        sample = f('instrument', i, bb, 'SAMPLE', 'u16')
+        ps = [Param('Layer #', 'num', get=lambda: app.layer + 1,
+                    set=lambda v: app.set_layer(v - 1), lo=1, hi=8,
+                    rebuild=True),
+              f('instrument', i, ob + 20 + 8 * lay, 'Bottom Velocity',
+                opts=VEL_BOTTOM, rebuild=True),
+              f('instrument', i, ob + 21 + 8 * lay, 'Round Robin', 'u8', lo=0,
+                hi=7, fmt=lambda v: '%dset' % (v + 1), rebuild=True),
+              Param('Block #', 'enum', get=lambda: app.block,
+                    set=app.set_block, opts=blocks, rebuild=True),
+              f('instrument', i, bb + 4, 'Level', 'u8', lo=0, hi=100),
+              Param('SAMPLE', 'pick', get=sample.get, set=sample.set,
+                    choices=app.sample_choices, rebuild=True, width=13,
+                    fmt=lambda v: app.bank.sample_label(v) or '---')]
+        row = tk.Frame(body, bg=LCD_BG)
+        row.pack(fill='both', expand=True)
+        self.plist = ParamList(row, app, ps, label_w=12, value_w=8)
+        self.plist.pack(side='left', fill='y', anchor='n')
+        self.grid = tk.Canvas(row, width=196, height=220, bg=LCD_BG,
+                              highlightthickness=0)
+        self.grid.pack(side='left', padx=4, pady=4, anchor='n')
+        self.grid.bind('<Button-1>', self._click)
+        self.draw_grid()
+
+    def refresh(self):
+        Page.refresh(self)
+        if self.ok():
+            self.draw_grid()
+
+    CW, CH, GX, GY = 20, 22, 30, 18
+
+    def draw_grid(self):
+        g, rows = self.grid, self.layout()
+        g.delete('all')
+        g.create_text(self.GX + 4 * self.CW, 6, text='Round Robin →',
+                      fill=LCD_DIM, font=F_LCD_S)
+        for r in range(8):
+            row = rows[r]
+            y = self.GY + r * self.CH
+            vb = row['velocity_bottom']
+            g.create_text(self.GX - 4, y + self.CH / 2,
+                          text=str(vb) if vb else 'off', anchor='e',
+                          fill=LCD_FG if vb else LCD_DIM, font=(FONT, 8))
+            if r == self.app.layer:
+                g.create_line(self.GX - 1, y + 2, self.GX - 1, y + self.CH - 2,
+                              fill='#ffffff', width=3)
+            for c in range(8):
+                x = self.GX + c * self.CW
+                cell = row['cells'][c] if c < len(row['cells']) else None
+                if cell is None:
+                    g.create_rectangle(x + 1, y + 1, x + self.CW - 1,
+                                       y + self.CH - 1, fill='#15171c',
+                                       outline='')
+                    continue
+                _col, letter, bidx, sn = cell
+                sel = (r == self.app.layer and bidx == self.app.block)
+                fill = PAD_SEL if sel else ('#1f6f8b' if sn else '#173540')
+                if not vb:
+                    fill = '#2a3036'
+                g.create_rectangle(x + 1, y + 1, x + self.CW - 1,
+                                   y + self.CH - 1, fill=fill, outline='')
+                g.create_text(x + self.CW / 2, y + self.CH / 2, text=letter,
+                              fill='#000000' if sel else LCD_FG, font=(FONT, 8,
+                                                                      'bold'))
+        g.create_text(10, self.GY + 4 * self.CH, text='Velocity',
+                      angle=90, fill=LCD_DIM, font=F_LCD_S)
+
+    def _click(self, e):
+        r = int((e.y - self.GY) // self.CH)
+        c = int((e.x - self.GX) // self.CW)
+        if not (0 <= r < 8 and 0 <= c < 8):
+            return
+        cells = self.layout()[r]['cells']
+        self.app.layer = r
+        if c < len(cells):
+            self.app.block = cells[c][2]
+        self.app.render_lcd()
+
+
+class BlockEditPage(InstBase):
+    tab = 'BLOCK'
+    title = 'Block Edit'
+
+    def render(self, body):
+        if not self.ok():
+            return self.no_inst(body)
+        app, i, ob, f = self.app, self.app.inst_idx, self.osc_base(), self.fld
+        rec = F.record_offset('instrument', i)
+        rows = F.osc_block_layout(self.bank.buf['instrument'], rec, ob)
+        used, layer_of = set(), {}
+        for row in rows:
+            for c in row['cells']:
+                layer_of[c[2]] = row['layer']
+                if row['velocity_bottom']:
+                    used.add(c[2])
+        tabs = tk.Canvas(body, width=420, height=30, bg=LCD_BG,
+                         highlightthickness=0)
+        tabs.pack(anchor='w', padx=6, pady=(4, 2))
+        cur_layer = layer_of.get(app.block)
+        for b in range(8):
+            x = 4 + b * 50
+            sel = b == app.block
+            fill = PAD_SEL if sel else ('#1f6f8b' if b in used else '#2a2d33')
+            tabs.create_rectangle(x, 2, x + 44, 22, fill=fill, outline='',
+                                  tags=('b%d' % b,))
+            tabs.create_text(x + 22, 12, text='ABCDEFGH'[b], tags=('b%d' % b,),
+                             fill='#000000' if sel else (LCD_FG if b in used
+                                                         else LCD_DIM),
+                             font=F_LCD_B)
+            if cur_layer is not None and layer_of.get(b) == cur_layer:
+                tabs.create_line(x + 4, 26, x + 40, 26, fill='#ffffff', width=2)
+            tabs.tag_bind('b%d' % b, '<Button-1>',
+                          lambda e, b=b: (app.set_block(b), app.render_lcd()))
+        bb = ob + 84 + 16 * app.block
+        sample = f('instrument', i, bb, 'SAMPLE', 'u16')
+        sn = sample.get()
+        wav = ''
+        if F.SAMPLE_USER_BASE <= sn <= F.SAMPLE_USER_END:
+            wav = self.bank.wav_for_sample(sn - F.SAMPLE_USER_BASE)
+        ps = [Param('Block', 'enum', get=lambda: app.block, set=app.set_block,
+                    opts=[(b, 'ABCDEFGH'[b]) for b in range(8)], rebuild=True),
+              Param('Sample', 'pick', get=sample.get, set=sample.set,
+                    choices=app.sample_choices, rebuild=True, width=24,
+                    fmt=lambda v: '[%s]' % (app.bank.sample_label(v) or '---')),
+              Param('WAV file', 'info', get=lambda: wav or '-'),
+              f('instrument', i, bb + 4, 'Level', 'u8', lo=0, hi=100,
+                fmt=lambda v: '%03d' % v),
+              f('instrument', i, bb + 5, 'Transpose', 's8', lo=-24, hi=12,
+                fmt=fmt_signed),
+              f('instrument', i, bb + 6, 'Tune', 'u8', lo=0, hi=100,
+                fmt=lambda v: '%03d' % v),
+              f('instrument', i, bb + 7, 'Envelope', opts=F.ONOFF),
+              f('instrument', i, bb + 8, 'Attack Time', 'u8', lo=0, hi=100),
+              f('instrument', i, bb + 9, 'Decay Time', 'u8', lo=0, hi=100),
+              f('instrument', i, bb + 10, 'Decay Curve', opts=F.CURVE7)]
+        self.plist = ParamList(body, app, ps, label_w=13,
+                               height=app.LCD_BODY_H - 40)
+        self.plist.pack(fill='both', expand=True)
+
+
+# ---- SAMPLE mode ------------------------------------------------------------
+class SampleTopPage(Page):
+    tab = 'SAMPLE'
+    title = 'SAMPLE'
+
+    def render(self, body):
+        app = self.app
+        items = []
+        if self.bank.is_loaded('sample'):
+            for si in self.bank.valid_indices('sample'):
+                items.append((si, '%04d  %s' % (si, F.read_name(
+                    self.bank.buf['sample'], 'sample', si))))
+        bar = tk.Frame(body, bg=LCD_BG)
+        bar.pack(fill='x', padx=6, pady=(4, 2))
+        tk.Label(bar, text='%d user samples' % len(items), bg=LCD_BG,
+                 fg=LCD_DIM, font=F_LCD_S).pack(side='left')
+        ps = [Param('Import WAV...', 'action', action=app.import_wav,
+                    fmt=lambda: 'import')]
+        self.plist = ParamList(body, app, ps)
+        self.plist.pack(fill='x')
+        if app.sample_idx is None and items:
+            app.sample_idx = items[0][0]
+        self.list = LcdList(body, items, app.sample_idx, self._pick, height=11)
+        self.list.pack(fill='both', expand=True, padx=6, pady=4)
+
+    def _pick(self, si):
+        self.app.sample_idx = si
+        self.app.flash('Sample %04d selected. Press EDIT to edit it.' % si)
+
+    def value(self, d, shift=False):
+        self.app.step_record(d)
+
+    def cursor(self, d):
+        self.value(d)
+
+    def enter(self):
+        if self.plist and self.plist.selected():
+            self.plist.enter()
+
+
+_PEAKS = {}
+
+
+def wav_peaks(path, cols):
+    """Min/max envelope of a WAV's first channel, for the waveform view."""
+    try:
+        key = (path, os.path.getmtime(path), cols)
+    except OSError:
+        return None
+    if key in _PEAKS:
+        return _PEAKS[key]
+    try:
+        w = wave.open(path)
+        n, ch, sw = w.getnframes(), w.getnchannels(), w.getsampwidth()
+        data = w.readframes(n)
+        w.close()
+    except Exception:
+        return None
+    if n == 0:
+        return None
+    frame = ch * sw
+    full = float(1 << (8 * sw - 1))
+    out = []
+    per = max(1, n // cols)
+    stride = max(1, per // 48)
+    for c in range(cols):
+        lo = hi = 0.0
+        start = c * per
+        for fi in range(start, min(n, start + per), stride):
+            o = fi * frame
+            if sw == 1:
+                v = (data[o] - 128) / 128.0
+            else:
+                v = int.from_bytes(data[o:o + sw], 'little', signed=True) / full
+            lo, hi = min(lo, v), max(hi, v)
+        out.append((lo, hi))
+    _PEAKS[key] = (out, n)
+    return _PEAKS[key]
+
+
+class SampleEditPage(Page):
+    tab = 'EDIT'
+    title = 'SAMPLE EDIT'
+
+    def render(self, body):
+        app = self.app
+        si = app.sample_idx
+        if si is None or not self.bank.is_loaded('sample'):
+            tk.Label(body, text='No sample selected.\nPick one on the SAMPLE '
+                     'page first.', bg=LCD_BG, fg=WARN, font=F_LCD,
+                     justify='left').pack(padx=8, pady=10, anchor='w')
+            return
+        f = self.fld
+        self.wave = tk.Canvas(body, width=424, height=96, bg='#0a0c10',
+                              highlightthickness=1, highlightbackground=LCD_BOX)
+        self.wave.pack(padx=6, pady=(4, 2))
+        ps = [f('sample', si, 0, 'Name', 'name', size=24, width=24),
+              f('sample', si, 24, 'Start', 'u32', step=1, big=1000),
+              f('sample', si, 32, 'Loop Point', 'u32', step=1, big=1000),
+              f('sample', si, 28, 'End', 'u32', step=1, big=1000, color=WARN),
+              f('sample', si, 36, 'Loop', opts=[(0, 'OneShot'), (1, 'Loop')]),
+              f('sample', si, 40, 'BPM', 'u16', lo=0, hi=30000, step=1,
+                big=100, fmt=lambda v: 'Off' if v == 0 else '%.2f' % (v / 100.0),
+                parse=lambda s: int(round(float(s) * 100))),
+              f('sample', si, 37, 'Beat', opts=F.beat_opts()),
+              f('sample', si, 38, 'Measure', 'u16', lo=0, hi=0xFFFF,
+                fmt=lambda v: 'Off' if v == 0xFFFF else str(v)),
+              Param('Category', 'pick', get=f('sample', si, 42, '').get,
+                    set=f('sample', si, 42, '').set,
+                    choices=lambda: app.category_choices('samplecategory'),
+                    fmt=lambda v: app.bank.category_name('samplecategory', v)),
+              Param('WAV file', 'info',
+                    get=lambda: self.bank.wav_for_sample(si) or '(no match)')]
+        self.plist = ParamList(body, app, ps, cols=1, label_w=10,
+                               height=app.LCD_BODY_H - 136)
+        self.plist.pack(fill='both', expand=True)
+        tk.Label(body, text='End also decides which WAV the sample points at '
+                 '(End + 1 = WAV length).', bg=LCD_BG, fg=WARN,
+                 font=(FONT, 9)).pack(anchor='w', padx=6)
+        self.draw_wave()
+
+    def refresh(self):
+        Page.refresh(self)
+        if self.app.sample_idx is not None and self.plist:
+            self.draw_wave()
+
+    def draw_wave(self):
+        g = self.wave
+        g.delete('all')
+        si = self.app.sample_idx
+        buf = self.bank.buf['sample']
+        o = F.record_offset('sample', si)
+        start, end, loop = (F.get_field(buf, o + 24, 'u32'),
+                            F.get_field(buf, o + 28, 'u32'),
+                            F.get_field(buf, o + 32, 'u32'))
+        path = self.bank.wav_path_for_sample(si)
+        W, H = 424, 96
+        res = wav_peaks(path, W) if path else None
+        if not res:
+            g.create_text(W / 2, H / 2, text='(WAV not found)', fill=LCD_DIM,
+                          font=F_LCD_S)
+            return
+        peaks, n = res
+        top = max([max(-lo, hi) for lo, hi in peaks] + [1e-6])
+        peaks = [(lo / top, hi / top) for lo, hi in peaks]
+        mid = H / 2.0
+        for x, (lo, hi) in enumerate(peaks):
+            inside = start <= x * n / W <= end
+            g.create_line(x, mid - hi * (mid - 4), x, mid - lo * (mid - 4) + 1,
+                          fill='#9fb4c8' if inside else '#3a4250')
+
+        def mark(frame, col, txt):
+            x = min(W - 1, frame * W / float(n))
+            g.create_line(x, 0, x, H, fill=col, width=2)
+            g.create_text(x + 3, 2, text=txt, anchor='nw', fill=col,
+                          font=(FONT, 8, 'bold'))
+        mark(start, LCD_CURSOR, 'S')
+        if buf[o + 36]:
+            mark(loop, LCD_CYAN, 'L')
+        mark(end, MAGENTA, 'E')
+        g.create_text(W - 4, H - 3, anchor='se', fill=LCD_DIM, font=(FONT, 8),
+                      text='%s  %d frames' % (os.path.basename(path), n))
+
+
+# ---- UTILITY mode -------------------------------------------------------------
+class DataPage(Page):
+    tab = 'DATA'
+    title = 'UTILITY / Data Management'
+
+    def render(self, body):
+        app = self.app
+        b = app.bank
+        dirty = ', '.join(sorted(b.dirty)) if b and b.dirty else 'none'
+        rp = os.path.basename(b.backup_path) if b and b.backup_path else '-'
+        ps = [Param('Bank folder', 'info',
+                    get=lambda: os.path.basename(b.path) if b else '-'),
+              Param('Unsaved changes', 'info', get=lambda: dirty),
+              Param('Restore point', 'info', get=lambda: rp),
+              Param('Files', 'header'),
+              Param('Open bank folder...', 'action', action=app.browse,
+                    fmt=lambda: 'open'),
+              Param('Write to bank (WRITE)', 'action', action=app.save,
+                    fmt=lambda: 'write'),
+              Param('Save copy to folder...', 'action', action=app.save_copy,
+                    fmt=lambda: 'save'),
+              Param('Revert unsaved edits', 'action', action=app.revert,
+                    fmt=lambda: 'revert'),
+              Param('Backup now', 'action', action=app.backup_now,
+                    fmt=lambda: 'backup'),
+              Param('Classic list editor', 'action', action=app.open_classic,
+                    fmt=lambda: 'open')]
+        self.plist = ParamList(body, app, ps, label_w=20, value_w=16,
+                               height=app.LCD_BODY_H - 84)
+        self.plist.pack(fill='x')
+        tk.Label(body, text='Heads-up: the .dat checksum algorithm is still '
+                 'unknown, so saved files\nkeep their old checksum and the '
+                 'MPS-10 may refuse them. Use "Save copy"\nto test on the '
+                 'device before overwriting your bank.', bg=LCD_BG, fg=WARN,
+                 font=(FONT, 9), justify='left').pack(anchor='w', padx=8,
+                                                      pady=4)
+
+
+class CategoryPage(Page):
+    bk = 'instcategory'
+    tab = 'INST CAT'
+    title = 'UTILITY / INST Categories'
+
+    def params(self):
+        b = self.app.bank
+        if not b.is_loaded(self.bk):
+            return [Param('(category file not loaded)', 'header')]
+        ps = [Param('Valid user categories (U000-U127)', 'header')]
+        for ci in b.valid_indices(self.bk):
+            ps.append(self.fld(self.bk, ci, 0, 'U%03d' % ci, 'name', size=24,
+                               width=24))
+        ps.append(Param('Add a category', 'action', action=self.add,
+                        fmt=lambda: 'add'))
+        return ps
+
+    def add(self):
+        b = self.app.bank
+        idx = F.find_free_slot(b.buf[self.bk], 'category')
+        if idx is None:
+            return self.app.flash('No free category slots')
+        o = F.record_offset('category', idx)
+        F.set_field(b.buf[self.bk], o, 'name', 'NEW CATEGORY', 24)
+        b.buf[self.bk][o + 24] = 0
+        b.mark_dirty(self.bk)
+        self.app.after_param_change(None, rebuild=True)
+
+
+class SampleCategoryPage(CategoryPage):
+    bk = 'samplecategory'
+    tab = 'SAMPLE CAT'
+    title = 'UTILITY / SAMPLE Categories'
+
+
+MODES = {
+    'kit': [KitTopPage, KitEditPage, PadEditPage, CcPadPage, FootSwPage,
+            PedalPage, EqPage, IfxPage, MfxPage],
+    'inst': [InstTopPage, VelocityPage, BlockLayoutPage, BlockEditPage],
+    'sample': [SampleTopPage, SampleEditPage],
+    'utility': [DataPage, CategoryPage, SampleCategoryPage],
+}
+MODE_LABELS = [('kit', 'KIT'), ('inst', 'INST'), ('sample', 'SAMPLE'),
+               ('utility', 'UTILITY')]
+
+
+# ------------------------------------------------------------ App ----------
 class App(tk.Tk):
+    LCD_W, LCD_H = 494, 360
+    LCD_BODY_H = 360 - 30 - 24 - 6
+
     def __init__(self, bank_path=None):
         super().__init__()
-        self.title('MPS-10 Bank Editor — Kits / Instruments / Samples')
-        self.geometry('1200x780')
+        self.title('MPS-10 Editor')
+        self.configure(bg=BODY)
+        self.geometry('%dx%d' % (WIN_W, WIN_H))
+        self.minsize(WIN_W, WIN_H)
         self.bank = None
-        self.panels = {}
-        self._build_toolbar()
+        self.mode = 'kit'
+        self.page_idx = {m: 0 for m in MODES}
+        self.kit_idx, self.pad_idx, self.inst_idx = 0, 0, None
+        self.osc, self.layer, self.block = 0, 0, 0
+        self.sample_idx = None
+        self.pad_clip = None
+        self.page = None
+        self._flash_job = None
         self.status_var = tk.StringVar(value='')
-        tk.Label(self, textvariable=self.status_var, anchor='w',
-                 relief='sunken', padx=6).pack(fill='x', side='bottom')
-        self.nb = ttk.Notebook(self)
-        self.nb.pack(fill='both', expand=True, padx=6, pady=6)
-        self.bind('<Control-s>', lambda e: self.save())
-        self.load_bank(bank_path or DEFAULT_BANK)
+        self._build_toolbar()
+        self._build_unit()
+        tk.Label(self, textvariable=self.status_var, anchor='w', bg='#0c0c0d',
+                 fg='#b8b8be', font=(FONT, 10), padx=8).pack(fill='x',
+                                                            side='bottom')
+        self._bind_keys()
+        path = bank_path or DEFAULT_BANK
+        if path and os.path.isdir(path):
+            self.load_bank(path)
+        else:
+            self.render_lcd()
+            self.after(200, self._ask_for_bank)
         self.protocol('WM_DELETE_WINDOW', self._on_close)
 
+    # ---- construction ------------------------------------------------
     def _build_toolbar(self):
-        tb = tk.Frame(self)
-        tb.pack(fill='x', padx=6, pady=6)
-        tk.Label(tb, text='Bank folder:').pack(side='left')
-        self.path_var = tk.StringVar(value=DEFAULT_BANK)
-        tk.Entry(tb, textvariable=self.path_var).pack(side='left', fill='x',
-                                                       expand=True, padx=4)
-        tk.Button(tb, text='Browse…', command=self.browse).pack(side='left', padx=2)
-        tk.Button(tb, text='Load', command=self.reload).pack(side='left', padx=2)
-        tk.Button(tb, text='Save', command=self.save).pack(side='left', padx=2)
-        tk.Button(tb, text='Save Copy…', command=self.save_copy).pack(side='left', padx=2)
-        tk.Button(tb, text='Revert', command=self.revert).pack(side='left', padx=2)
+        tb = tk.Frame(self, bg='#0c0c0d')
+        tb.pack(fill='x', side='top')
+        tk.Label(tb, text='KORG MPS-10  bank editor', bg='#0c0c0d',
+                 fg='#e8e8ec', font=(FONT, 11, 'bold'), padx=10).pack(side='left')
+        self.path_var = tk.StringVar(value='')
+        tk.Label(tb, textvariable=self.path_var, bg='#0c0c0d', fg='#8a8a92',
+                 font=(FONT, 10)).pack(side='left', padx=6)
+        for text, cmd in (('Revert', self.revert), ('Save copy...',
+                                                    self.save_copy),
+                          ('Write (save)', self.save),
+                          ('Open bank...', self.browse)):
+            lab = tk.Label(tb, text=text, bg='#26262b', fg='#e0e0e4',
+                           font=(FONT, 10), padx=10, pady=3, cursor='hand2')
+            lab.pack(side='right', padx=3, pady=4)
+            lab.bind('<Button-1>', lambda e, c=cmd: c())
 
-    def browse(self):
-        d = filedialog.askdirectory(initialdir=self.path_var.get() or os.path.expanduser('~'))
-        if d:
-            self.path_var.set(d)
-            self.load_bank(d)
+    def _build_unit(self):
+        c = tk.Canvas(self, width=WIN_W, height=UNIT_H, bg=BODY,
+                      highlightthickness=0)
+        c.pack(fill='both', expand=True)
+        self.unit = c
+        self.rects = pad_rects()
+        # body outline
+        c.create_rectangle(4, 4, WIN_W - 4, UNIT_H - 4, outline=BODY_EDGE,
+                           width=2)
+        for p, (x0, y0, x1, y1) in self.rects.items():
+            tag = 'pad%d' % p
+            c.tag_bind(tag, '<Button-1>', lambda e, p=p: self.click_pad(p))
+            c.tag_bind(tag, '<Double-Button-1>',
+                       lambda e, p=p: self.pad_to_inst(p))
+        c.create_text(18, self.rects[14][1] - 8, anchor='w',
+                      text='EXTERNAL INPUTS', fill='#6a6a72',
+                      font=(FONT, 8, 'bold'))
+        rx = self.rects[12][0]
+        c.create_text(rx + 6, self.rects[12][1] - 8, anchor='w',
+                      text='EXTERNAL INPUTS', fill='#6a6a72',
+                      font=(FONT, 8, 'bold'))
+        self._build_panel()
 
-    def reload(self):
-        self.load_bank(self.path_var.get())
+    def _build_panel(self):
+        pf = tk.Frame(self.unit, bg=PANEL, width=PANEL_W, height=PANEL_H,
+                      highlightthickness=2, highlightbackground=PANEL_EDGE)
+        pf.pack_propagate(False)
+        pf.grid_propagate(False)
+        self.unit.create_window(PANEL_X, PANEL_Y, window=pf, anchor='nw')
+        # left column: page (METRONOME) knob, KIT + / -
+        left = tk.Frame(pf, bg=PANEL)
+        left.place(x=6, y=8, width=96, height=PANEL_H - 16)
+        self.page_knob = Knob(left, 44, 'METRONOME', self.turn_page,
+                              sub='◀ PAGE ▶')
+        self.page_knob.pack(pady=(0, 10))
+        tk.Label(left, text='KIT', bg=PANEL, fg='#c8c8cc',
+                 font=F_PANEL).pack()
+        self.btn_plus = PanelButton(left, '+', lambda: self.step_record(1),
+                                    w=72, h=52, font=(FONT, 18, 'bold'),
+                                    sub='INS')
+        self.btn_plus.pack(pady=2)
+        self.btn_minus = PanelButton(left, '−', lambda: self.step_record(-1),
+                                     w=72, h=52, font=(FONT, 18, 'bold'),
+                                     sub='DEL')
+        self.btn_minus.pack(pady=2)
+        # LCD
+        bez = tk.Frame(pf, bg='#050506', highlightthickness=1,
+                       highlightbackground='#55555c')
+        bez.place(x=106, y=8, width=self.LCD_W + 8, height=self.LCD_H + 8)
+        self.lcd = tk.Frame(bez, bg=LCD_BG, width=self.LCD_W,
+                            height=self.LCD_H)
+        self.lcd.pack_propagate(False)
+        self.lcd.place(x=3, y=3)
+        # right column: VALUE knob, EDIT / WRITE / EXIT
+        right = tk.Frame(pf, bg=PANEL)
+        right.place(x=106 + self.LCD_W + 14, y=8, width=PANEL_W - self.LCD_W
+                    - 130, height=PANEL_H - 16)
+        self.value_knob = Knob(right, 62, 'VALUE', self.turn_value,
+                               on_press=self.press_enter, sub='● ENTER')
+        self.value_knob.pack(pady=(0, 8))
+        self.btn_edit = PanelButton(right, 'EDIT', self.press_edit, w=70)
+        self.btn_write = PanelButton(right, 'WRITE', self.save, w=70)
+        self.btn_exit = PanelButton(right, 'EXIT', self.press_exit, w=70)
+        for b in (self.btn_edit, self.btn_write, self.btn_exit):
+            b.pack(pady=3)
+        # mode buttons under the LCD
+        modes = tk.Frame(pf, bg=PANEL)
+        modes.place(x=106, y=self.LCD_H + 22, width=self.LCD_W + 8, height=60)
+        tk.Label(modes, text='MODE', bg=PANEL, fg='#c8c8cc',
+                 font=F_PANEL).pack()
+        row = tk.Frame(modes, bg=PANEL)
+        row.pack()
+        self.mode_btns = {}
+        for m, lab in MODE_LABELS:
+            b = PanelButton(row, lab, lambda m=m: self.set_mode(m), w=104)
+            b.pack(side='left', padx=3)
+            self.mode_btns[m] = b
+        logo = tk.Frame(pf, bg=PANEL)
+        logo.place(x=106 + self.LCD_W + 12, y=self.LCD_H + 22,
+                   width=PANEL_W - self.LCD_W - 124, height=60)
+        tk.Label(logo, text='MPS-10', bg=PANEL, fg='#e8e8ec',
+                 font=(FONT, 13, 'bold')).pack(anchor='w')
+        tk.Label(logo, text='EDITOR', bg=PANEL, fg='#8a8a92',
+                 font=(FONT, 7, 'bold')).pack(anchor='w')
+
+    def _bind_keys(self):
+        def guard(fn):
+            def h(e):
+                if isinstance(self.focus_get(), tk.Entry):
+                    return
+                fn(e)
+            return h
+        self.bind('<Up>', guard(lambda e: self.page and self.page.cursor(-1)))
+        self.bind('<Down>', guard(lambda e: self.page and self.page.cursor(1)))
+        self.bind('<Left>', guard(lambda e: self.turn_page(-1)))
+        self.bind('<Right>', guard(lambda e: self.turn_page(1)))
+        self.bind('<Return>', guard(lambda e: self.press_enter()))
+        self.bind('<Escape>', guard(lambda e: self.press_exit()))
+        for k, d in (('plus', 1), ('equal', 1), ('minus', -1),
+                     ('KP_Add', 1), ('KP_Subtract', -1)):
+            self.bind('<%s>' % k, guard(lambda e, d=d: self.turn_value(d)))
+        self.bind('<Prior>', guard(lambda e: self.step_record(-1)))
+        self.bind('<Next>', guard(lambda e: self.step_record(1)))
+        self.bind('<Control-s>', lambda e: self.save())
+        self.bind('<Command-s>', lambda e: self.save())
+
+    # ---- bank ------------------------------------------------------------
+    def _ask_for_bank(self):
+        self.flash('Open a bank folder: MPS_10/ALL_DATA2/<name> on the USB '
+                   'stick (Open bank... at the top right).', ms=0)
 
     def load_bank(self, path):
         if not os.path.isdir(path):
-            messagebox.showerror('Load failed', 'Not a folder: ' + path)
+            messagebox.showerror('Open bank', 'Not a folder: %s' % path)
             return
         self.bank = Bank(path)
-        self._rebuild()
+        self.path_var.set(path)
+        self.kit_idx = 0
+        self.pad_idx = 0
+        self.sample_idx = None
+        self.inst_idx = None
+        self.select_pad_silent(0)
+        self.redraw_pads()
+        self.render_lcd()
         self.update_status()
 
-    def _rebuild(self):
-        while self.nb.tabs():
-            self.nb.forget(self.nb.tabs()[0])
-        self.panels = {}
-        for title, bk in (('Samples', 'sample'), ('Instruments', 'instrument'),
-                          ('Kits', 'kit')):
-            p = EditorPanel(self.nb, self, bk)
-            self.nb.add(p, text=title)
-            self.panels[bk] = p
-        cf = tk.Frame(self.nb)
-        self.nb.add(cf, text='Categories')
-        for bk, title in (('instcategory', 'Instrument Categories'),
-                          ('samplecategory', 'Sample Categories')):
-            wrap = tk.Frame(cf)
-            wrap.pack(side='left', fill='both', expand=True)
-            tk.Label(wrap, text=title, font=('TkDefaultFont', 10, 'bold')
-                     ).pack(anchor='w')
-            p = EditorPanel(wrap, self, bk)
-            p.pack(fill='both', expand=True)
-            self.panels[bk] = p
-
-    def update_status(self):
-        if self.bank is None:
-            self.status_var.set('')
-            return
-        bk = os.path.basename(self.bank.backup_path) if self.bank.backup_path else None
-        bk_txt = ('  |  restore point: %s' % bk) if bk else ''
-        dirty = sorted(self.bank.dirty)
-        if not dirty:
-            self.status_var.set(
-                'Bank loaded — no unsaved changes.%s  NOTE: the 16-bit checksum '
-                'algorithm is unknown, so saved files keep their original checksum.'
-                % bk_txt)
-        else:
-            parts = ['%s (%d bytes)' % (k, self.bank.changed_bytes(k))
-                     for k in dirty]
-            self.status_var.set('UNSAVED: ' + ', '.join(parts) +
-                                '  — checksum will be left unchanged on save.' + bk_txt)
-
-    def _on_close(self):
-        if self.bank and self.bank.dirty:
-            if not messagebox.askyesno('Unsaved changes',
-                                       'You have unsaved changes. Quit anyway?'):
+    def browse(self):
+        d = filedialog.askdirectory(
+            title='Choose an MPS-10 bank folder (contains user_kit.dat)',
+            initialdir=self.bank.path if self.bank else os.path.expanduser('~'))
+        if d:
+            if self.bank and self.bank.dirty and not messagebox.askyesno(
+                    'Unsaved changes', 'Discard unsaved changes and open '
+                    'another bank?'):
                 return
-        self.destroy()
+            self.load_bank(d)
 
     def save(self):
         if self.bank is None:
             return
         if not self.bank.dirty:
-            messagebox.showinfo('Save', 'Nothing to save — no changes.')
+            self.flash('WRITE: nothing to save, no changes.')
             return
         msg = ('Write the edited .dat files back to the bank?\n\n'
                'A timestamped backup of each file is made first.\n\n'
-               'WARNING: the 16-bit checksum algorithm is not yet known, so the '
-               'checksum field is left unchanged. The PD-10 may reject the edited '
-               'file on import. Use "Save Copy…" to test on the device first.')
-        if not messagebox.askokcancel('Save', msg):
+               'WARNING: the 16-bit checksum algorithm is not yet known, so '
+               'the checksum field is left unchanged. The MPS-10 may reject '
+               'the edited file on import. Use "Save copy" to test on the '
+               'device first.')
+        if not messagebox.askokcancel('WRITE', msg, parent=self):
             return
         results = self.bank.save_all()
-        lines = []
-        for kind, bpath, note in results:
-            lines.append('%s -> %s' % (kind, note))
-            if bpath:
-                lines.append('   backup: %s' % bpath)
-        messagebox.showinfo('Saved', '\n'.join(lines))
-        for p in self.panels.values():
-            p.refresh_list()
-        self.update_status()
+        lines = ['%s -> %s' % (kind, note) for kind, _b, note in results]
+        messagebox.showinfo('Saved', '\n'.join(lines), parent=self)
+        self.after_param_change(None, rebuild=True)
 
     def save_copy(self):
         if self.bank is None:
             return
-        d = filedialog.askdirectory(initialdir=os.path.expanduser('~'))
-        if not d:
-            return
-        written = self.bank.save_copy(d)
-        messagebox.showinfo('Save Copy',
-                            'Wrote %d file(s) to:\n%s' % (len(written), d))
+        d = filedialog.askdirectory(title='Save a copy of the edited files to',
+                                    initialdir=os.path.expanduser('~'))
+        if d:
+            written = self.bank.save_copy(d)
+            messagebox.showinfo('Save copy', 'Wrote %d file(s) to:\n%s'
+                                % (len(written), d), parent=self)
 
     def revert(self):
+        if self.bank is None or not self.bank.dirty:
+            self.flash('Nothing to revert.')
+            return
+        if messagebox.askyesno('Revert', 'Discard all unsaved changes?',
+                               parent=self):
+            self.bank.load()
+            self.after_param_change(None, rebuild=True)
+
+    def backup_now(self):
         if self.bank is None:
             return
-        if not self.bank.dirty:
+        try:
+            p = MB.create_backup(self.bank.path, 'manual')
+        except Exception as e:
+            messagebox.showerror('Backup', str(e), parent=self)
             return
-        if messagebox.askyesno('Revert', 'Discard all unsaved changes?'):
-            self.bank.load()
-            for p in self.panels.values():
-                p.refresh_list()
+        self.flash('Backup: %s' % (os.path.basename(p) if p else
+                                   'unchanged since the last one'))
+
+    def open_classic(self):
+        import subprocess
+        here = os.path.dirname(os.path.abspath(__file__))
+        try:
+            subprocess.Popen([sys.executable,
+                              os.path.join(here, 'mps10_gui_classic.py')])
+        except Exception as e:
+            messagebox.showerror('Classic editor', str(e), parent=self)
+
+    def update_status(self):
+        b = self.bank
+        if b is None:
+            self.status_var.set('No bank loaded.')
+            return
+        rp = os.path.basename(b.backup_path) if b.backup_path else None
+        rp_txt = ('   |   restore point: %s' % rp) if rp else ''
+        if not b.dirty:
+            self.status_var.set('No unsaved changes.%s   |   checksum: unknown,'
+                                ' saved files keep the old one' % rp_txt)
+        else:
+            parts = ['%s (%d bytes)' % (k, b.changed_bytes(k))
+                     for k in sorted(b.dirty)]
+            self.status_var.set('UNSAVED: %s   press WRITE to save%s'
+                                % (', '.join(parts), rp_txt))
+        self.btn_write.set_lit(bool(b.dirty), LED_RED)
+
+    def flash(self, text, ms=4000):
+        self.status_var.set(text)
+        if self._flash_job:
+            self.after_cancel(self._flash_job)
+            self._flash_job = None
+        if ms:
+            self._flash_job = self.after(ms, self.update_status)
+
+    # ---- pads ------------------------------------------------------------
+    def pad_inst_number(self, p):
+        if self.bank is None or not self.bank.is_loaded('kit'):
+            return 0
+        o = F.record_offset('kit', self.kit_idx) + 640 + 16 * p
+        return F.get_field(self.bank.buf['kit'], o, 'u16')
+
+    def _user_inst_repeat(self, ii):
+        buf = self.bank.buf.get('instrument')
+        if buf is None or not F.is_valid(buf, 'instrument', ii):
+            return False
+        o = F.record_offset('instrument', ii)
+        return buf[o + F.OSC1_BASE + 1] == 2 or \
+            (buf[o + 27] and buf[o + F.OSC2_BASE + 1] == 2)
+
+    def pad_led(self, p):
+        num = self.pad_inst_number(p)
+        kind = Bank.inst_kind(num)
+        if kind == 'off':
+            return GREEN
+        if kind == 'user' and self._user_inst_repeat(num - F.INST_USER_BASE):
+            return CYAN
+        return MAGENTA
+
+    def pad_sound_type(self, p):
+        num = self.pad_inst_number(p)
+        kind = Bank.inst_kind(num)
+        if kind == 'off':
+            return '● No assignment'
+        if kind == 'user':
+            return ('● Repeat' if self._user_inst_repeat(
+                num - F.INST_USER_BASE) else '■ One Shot') + '  (user INST)'
+        return '■ %s INST' % kind.capitalize()
+
+    def redraw_pads(self):
+        c = self.unit
+        c.delete('pads')
+        for p, (x0, y0, x1, y1) in self.rects.items():
+            tag = ('pads', 'pad%d' % p)
+            sel = (p == self.pad_idx)
+            small = p >= 10 or p >= 6 and p <= 9
+            c.create_rectangle(x0, y0, x1, y1, fill=PAD_FACE,
+                               outline=PAD_SEL if sel else '#0b0b0c',
+                               width=3 if sel else 2, tags=tag)
+            if p < 10:                                    # rubber hatch
+                step = 14
+                for k in range(int(x0) + step, int(x1 + (y1 - y0)), step):
+                    xa, ya = k, y0 + 3
+                    xb, yb = k - (y1 - y0 - 14), y1 - 11
+                    if xb < x0 + 3:
+                        yb = ya + (xa - x0 - 3)
+                        xb = x0 + 3
+                    if xa > x1 - 3:
+                        ya = ya + (xa - (x1 - 3))
+                        xa = x1 - 3
+                    if ya < yb:
+                        c.create_line(xa, ya, xb, yb, fill=PAD_HATCH, tags=tag)
+            led = self.pad_led(p) if self.bank else GREEN
+            lw = min(120, (x1 - x0) * 0.5)
+            cx = (x0 + x1) / 2.0
+            c.create_rectangle(cx - lw / 2, y1 - 9, cx + lw / 2, y1 - 4,
+                               fill=led, outline='', tags=tag)
+            label = PAD_NAMES[p]
+            if 6 <= p <= 9:
+                label = '%s  CC%d' % (label, p - 5)
+            c.create_text(x0 + 10, y0 + 8, anchor='nw', text=label,
+                          fill='#ffffff' if sel else '#bdbdc3',
+                          font=F_PAD_NUM, tags=tag)
+            if self.bank:
+                num = self.pad_inst_number(p)
+                name = self.bank.inst_label(num)
+                c.create_text(cx, (y0 + y1) / 2.0 + (4 if small else 0),
+                              text=name, width=(x1 - x0) - 20,
+                              fill='#7d7d84' if num == 0 else '#f0f0f3',
+                              font=F_PAD_TXT if small else (FONT, 12, 'bold'),
+                              justify='center', tags=tag)
+        c.tag_raise('pads')
+
+    def click_pad(self, p):
+        if self.bank is None:
+            return
+        self.pad_idx = p
+        if self.mode == 'kit':
+            self.page_idx['kit'] = 2                      # PAD EDIT
+        elif self.mode == 'inst':
+            self._follow_pad()
+        self.redraw_pads()
+        self.render_lcd()
+
+    def pad_to_inst(self, p):
+        if self.bank is None:
+            return
+        self.pad_idx = p
+        self._follow_pad()
+        self.mode = 'inst'
+        self.page_idx['inst'] = 0
+        self.redraw_pads()
+        self.render_lcd()
+
+    def _follow_pad(self):
+        num = self.pad_inst_number(self.pad_idx)
+        if Bank.inst_kind(num) == 'user':
+            self.inst_idx = num - F.INST_USER_BASE
+            self.layer = self.block = 0
+
+    def select_pad_silent(self, p):
+        self.pad_idx = p
+        self.redraw_pads()
+
+    def select_pad_follow(self, p):
+        self.pad_idx = p
+        self._follow_pad()
+        self.redraw_pads()
+
+    def assign_inst_to_pad(self):
+        if self.inst_idx is None:
+            return
+        o = F.record_offset('kit', self.kit_idx) + 640 + 16 * self.pad_idx
+        F.set_field(self.bank.buf['kit'], o, 'u16',
+                    F.INST_USER_BASE + self.inst_idx)
+        self.bank.mark_dirty('kit')
+        self.after_param_change(None, rebuild=True)
+
+    # ---- choices -----------------------------------------------------------
+    def user_inst_choices(self):
+        buf = self.bank.buf.get('instrument')
+        return [(i, 'U%04d  %s' % (i, F.read_name(buf, 'instrument', i)))
+                for i in self.bank.valid_indices('instrument')]
+
+    def inst_choices(self):
+        out = [(0, '-- OFF --')]
+        buf = self.bank.buf.get('instrument')
+        for i in self.bank.valid_indices('instrument'):
+            out.append((F.INST_USER_BASE + i, 'USER  %s'
+                        % F.read_name(buf, 'instrument', i)))
+        names = getattr(P, 'PRESET_INST_NAMES', []) if P else []
+        mark = '' if getattr(P, 'PRESET_INST_NAMES_VERIFIED', False) else ' ?'
+        for n, nm in enumerate(names):
+            if n == 0:
+                continue
+            out.append((n, 'P%04d %s%s' % (n, nm, mark)))
+        return out
+
+    def sample_choices(self):
+        out = [(0, '--- (no sample)')]
+        buf = self.bank.buf.get('sample')
+        for si in self.bank.valid_indices('sample'):
+            out.append((F.SAMPLE_USER_BASE + si, '%04d  %s'
+                        % (si, F.read_name(buf, 'sample', si))))
+        return out
+
+    def category_choices(self, bk):
+        out = [(0x80 + ci, 'U%03d  %s' % (ci, self.bank.category_name(
+            bk, 0x80 + ci))) for ci in self.bank.valid_indices(bk)]
+        out += [(v, 'P%03d  (preset category)' % v) for v in range(0x80)]
+        return out
+
+    # ---- state setters -------------------------------------------------
+    def set_kit(self, k):
+        self.kit_idx = k
+        self.redraw_pads()
+        if self.page and isinstance(self.page, KitTopPage):
+            self.page.list.show(k)
+            self.render_lcd()
+        else:
+            self.render_lcd()
+
+    def set_inst(self, i):
+        self.inst_idx = i
+        self.layer = self.block = 0
+
+    def set_osc(self, o):
+        self.osc = o
+        self.layer = self.block = 0
+        self.render_lcd()
+
+    def set_layer(self, l):
+        self.layer = clamp(l, 0, 7)
+
+    def set_block(self, b):
+        self.block = clamp(b, 0, 7)
+
+    def step_record(self, d):
+        """KIT +/- : next/previous KIT, INST or SAMPLE depending on mode."""
+        if self.bank is None:
+            return
+        if self.mode == 'inst':
+            ids = self.bank.valid_indices('instrument')
+            if ids:
+                cur = self.inst_idx if self.inst_idx in ids else ids[0]
+                self.set_inst(ids[clamp(ids.index(cur) + d, 0, len(ids) - 1)])
+            self.render_lcd()
+        elif self.mode == 'sample':
+            ids = self.bank.valid_indices('sample')
+            if ids:
+                cur = self.sample_idx if self.sample_idx in ids else ids[0]
+                self.sample_idx = ids[clamp(ids.index(cur) + d, 0, len(ids) - 1)]
+            self.render_lcd()
+        else:
+            self.set_kit(clamp(self.kit_idx + d, 0, F.KIT_COUNT - 1))
+
+    def new_instrument(self):
+        name = simpledialog.askstring('New INST', 'Name for the new INST:',
+                                      initialvalue='NEW INST', parent=self)
+        if not name or not name.strip():
+            return
+        try:
+            idx = self.bank.new_instrument(name)
+        except ValueError as e:
+            messagebox.showerror('New INST', str(e), parent=self)
+            return
+        self.set_inst(idx)
+        self.mode = 'inst'
+        self.page_idx['inst'] = 0
+        self.after_param_change(None, rebuild=True)
+
+    def import_wav(self):
+        src = filedialog.askopenfilename(
+            title='Import WAV', filetypes=[('WAV audio', '*.WAV *.wav'),
+                                           ('All files', '*.*')])
+        if not src:
+            return
+        try:
+            idx, dest, fmt = self.bank.import_wav(src)
+        except ValueError as e:
+            messagebox.showerror('Import WAV', str(e), parent=self)
+            return
+        self.sample_idx = idx
+        self.mode = 'sample'
+        self.page_idx['sample'] = 1
+        self.after_param_change(None, rebuild=True)
+        if fmt != (48000, 2, 3):
+            messagebox.showwarning(
+                'Import WAV', 'Imported "%s" as sample %d.\n\nThis WAV is %d Hz'
+                ' / %d ch / %d-byte; the MPS-10\'s own samples are 48000 Hz / '
+                '2 ch / 24-bit, so it may play back differently.'
+                % (os.path.basename(dest), idx, fmt[0], fmt[1], fmt[2]),
+                parent=self)
+
+    # ---- controls ------------------------------------------------------
+    def set_mode(self, m):
+        if self.bank is None:
+            return
+        if m == 'inst' and self.inst_idx is None:
+            self._follow_pad()
+        self.mode = m
+        self.page_idx[m] = 0
+        self.render_lcd()
+
+    def goto_page(self, i):
+        self.page_idx[self.mode] = clamp(i, 0, len(MODES[self.mode]) - 1)
+        self.render_lcd()
+
+    def turn_page(self, d, shift=False):
+        if self.bank is None:
+            return
+        n = len(MODES[self.mode])
+        self.page_idx[self.mode] = (self.page_idx[self.mode] + d) % n
+        self.render_lcd()
+
+    def turn_value(self, d, shift=False):
+        if self.page:
+            self.page.value(d, shift)
+
+    def press_enter(self):
+        if self.page:
+            self.page.enter()
+
+    def press_edit(self):
+        if self.bank is None:
+            return
+        if self.page_idx[self.mode] == 0:
+            self.goto_page(1)
+        elif hasattr(self.page, 'enter_edit'):
+            self.page.enter_edit()
+
+    def press_exit(self):
+        if self.page_idx[self.mode] > 0:
+            self.goto_page(0)
+        elif self.mode != 'kit':
+            self.set_mode('kit')
+
+    def after_param_change(self, p, rebuild=False):
+        if self.bank:
             self.update_status()
+            self.redraw_pads()
+        if rebuild or (p is not None and p.rebuild):
+            self.render_lcd()
+        elif self.page:
+            self.page.refresh()
+
+    # ---- LCD -----------------------------------------------------------
+    def render_lcd(self):
+        for w in self.lcd.winfo_children():
+            w.destroy()
+        for m, b in self.mode_btns.items():
+            b.set_lit(m == self.mode)
+        if self.bank is None:
+            tk.Label(self.lcd, text='MPS-10', bg=LCD_BG, fg=LCD_FG,
+                     font=F_LCD_BIG).pack(pady=(90, 4))
+            tk.Label(self.lcd, text='No bank loaded.\nUse "Open bank..." and '
+                     'pick a folder like\nMPS_10/ALL_DATA2/User01',
+                     bg=LCD_BG, fg=LCD_DIM, font=F_LCD).pack()
+            self.page = None
+            return
+        pages = MODES[self.mode]
+        idx = self.page_idx[self.mode]
+        self.page = pages[idx](self)
+        hdr = tk.Frame(self.lcd, bg=LCD_BG, height=30)
+        hdr.pack(fill='x')
+        hdr.pack_propagate(False)
+        tk.Label(hdr, text=self.page.title, bg=LCD_BG, fg=LCD_FG,
+                 font=F_LCD_TITLE).pack(side='left', padx=6)
+        self.page.header_extra(hdr)
+        foot = tk.Canvas(self.lcd, height=24, bg=LCD_TAB, highlightthickness=0)
+        foot.pack(side='bottom', fill='x')
+        body = tk.Frame(self.lcd, bg=LCD_BG)
+        body.pack(fill='both', expand=True)
+        self.page.render(body)
+        self._draw_tabs(foot, pages, idx)
+
+    def _draw_tabs(self, foot, pages, idx):
+        foot.create_text(10, 12, text='↻', fill=LCD_CURSOR,
+                         font=(FONT, 12, 'bold'))
+        n = len(pages)
+        x0, w = 22, (self.LCD_W - 26) / float(n)
+        small = n > 5
+        for i, pg in enumerate(pages):
+            x = x0 + i * w
+            on = i == idx
+            tag = 'tab%d' % i
+            foot.create_rectangle(x, 0, x + w, 24, fill=LCD_TAB, outline='',
+                                  tags=(tag,))
+            foot.create_text(x + w / 2, 11, text=pg.tab, tags=(tag,),
+                             fill=LCD_CYAN if on else '#9aa0ab',
+                             font=(FONT, 8 if small else 10,
+                                   'bold' if on else 'normal'))
+            if on:
+                foot.create_line(x + 3, 22, x + w - 3, 22, fill=LCD_CYAN,
+                                 width=2)
+            foot.tag_bind(tag, '<Button-1>', lambda e, i=i: self.goto_page(i))
+
+    def _on_close(self):
+        if self.bank and self.bank.dirty:
+            if not messagebox.askyesno('Unsaved changes',
+                                       'You have unsaved changes. Quit anyway?',
+                                       parent=self):
+                return
+        self.destroy()
 
 
 def main():
-    app = App()
+    path = sys.argv[1] if len(sys.argv) > 1 else None
+    app = App(path)
     app.mainloop()
 
 

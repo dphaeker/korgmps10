@@ -197,7 +197,7 @@ def _pad_fields(base, i):
             (("TRG %s" % "ABCD"[i - 10]) if i < 14 else "PEDAL")
     p = base + 16 * i
     return [
-        u16f("%s Instrument Number" % label, p, 0, 1387),
+        u16f("%s Instrument Number" % label, p, 0, INST_EXP_END),
         u8f("%s Level" % label, p + 4, 0, 100),
         s8f("%s Pan" % label, p + 5, -16, 16),
         s16f("%s Pitch Offset (cents)" % label, p + 6, -2400, 1200),

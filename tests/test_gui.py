@@ -18,7 +18,10 @@ for _p in (ROOT, HERE):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-import mps10_gui as G               # noqa: E402
+try:
+    import mps10_gui_classic as G           # noqa: E402
+except Exception:                   # tkinter missing: GUI tests skip
+    G = None
 import helpers                      # noqa: E402
 
 try:
@@ -26,6 +29,7 @@ try:
     _TK = True
 except Exception:
     _TK = False
+_TK = _TK and G is not None
 
 
 class TestGuiSmoke(unittest.TestCase):

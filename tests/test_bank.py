@@ -1,5 +1,5 @@
 """
-tests/test_bank.py — tests for the mps10_gui.Bank edit/backup/save model.
+tests/test_bank.py — tests for the mps10_bank.Bank edit/backup/save model.
 
 Hermetic: a synthetic bank lives in a temp dir, so every write (save_kind,
 save_copy, load-time backup) lands in temp. The real bank is only read by
@@ -20,7 +20,7 @@ for _p in (ROOT, HERE):
         sys.path.insert(0, _p)
 
 import mps10_format as F            # noqa: E402
-import mps10_gui as G               # noqa: E402
+import mps10_bank as G                      # noqa: E402
 import mps10_backup as MB           # noqa: E402
 import helpers                      # noqa: E402
 
