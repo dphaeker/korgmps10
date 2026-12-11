@@ -27,8 +27,8 @@ How to drive it (mouse or keyboard):
   WRITE / Ctrl-S ........... save the bank (a backup is made first)
 
 Only the Python standard library is used. Data handling lives in
-mps10_bank.py / mps10_format.py; this file is presentation only. The older
-list/form editor is still available as mps10_gui_classic.py.
+utilities/ (mps10_bank.py, mps10_format.py, ...); this file is presentation
+only.
 """
 import math
 import os
@@ -36,6 +36,10 @@ import sys
 import wave
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog
+
+_UTIL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'utilities')
+if _UTIL not in sys.path:
+    sys.path.insert(0, _UTIL)
 
 import mps10_format as F
 import mps10_backup as MB
@@ -2270,9 +2274,7 @@ class DataPage(Page):
               Param('Revert unsaved edits', 'action', action=app.revert,
                     fmt=lambda: 'revert'),
               Param('Backup now', 'action', action=app.backup_now,
-                    fmt=lambda: 'backup'),
-              Param('Classic list editor', 'action', action=app.open_classic,
-                    fmt=lambda: 'open')]
+                    fmt=lambda: 'backup')]
         self.plist = ParamList(body, app, ps, label_w=20, value_w=16,
                                height=app.LCD_BODY_H - 84)
         self.plist.pack(fill='x')
@@ -3070,8 +3072,6 @@ class App(tk.Tk):
         fm.add_command(label='Import drum preset (Ableton .adg)...',
                        command=self.import_preset)
         fm.add_separator()
-        fm.add_command(label='Classic list editor', command=self.open_classic)
-        fm.add_separator()
         fm.add_command(label='Quit', command=self._on_close,
                        accelerator='%s+Q' % acc)
         mb.add_cascade(label='File', menu=fm)
@@ -3564,15 +3564,6 @@ class App(tk.Tk):
             return
         self.flash('Backup: %s' % (os.path.basename(p) if p else
                                    'unchanged since the last one'))
-
-    def open_classic(self):
-        import subprocess
-        here = os.path.dirname(os.path.abspath(__file__))
-        try:
-            subprocess.Popen([sys.executable,
-                              os.path.join(here, 'mps10_gui_classic.py')])
-        except Exception as e:
-            messagebox.showerror('Classic editor', str(e), parent=self)
 
     def update_status(self):
         b = self.bank

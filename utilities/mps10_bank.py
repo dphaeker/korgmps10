@@ -3,7 +3,7 @@ mps10_bank.py — the in-memory MPS-10 "ALL DATA" bank (no GUI).
 
 Holds the five editable .dat files as bytearrays with dirty tracking, resolves
 samples to their WAV files, and saves with backups. Shared by the front-panel
-editor (mps10_gui.py) and the classic list editor (mps10_gui_classic.py).
+editor (mps10_gui.py), the import/report tools and the tests.
 """
 import glob
 import os

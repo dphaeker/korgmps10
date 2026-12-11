@@ -2,9 +2,9 @@
 backup_bank.py — make a backup of an MPS-10 user bank's .dat files.
 
 Usage:
-    python3 backup_bank.py [BANK_DIR] [--force] [--list]
+    python3 utilities/backup_bank.py [BANK_DIR] [--force] [--list]
 
-BANK_DIR defaults to the User02 export folder. --force makes a new snapshot
+BANK_DIR defaults to the bank set in settings.json. --force makes a new snapshot
 even if one with identical content already exists. --list shows existing
 snapshots.
 """
@@ -12,14 +12,14 @@ import os
 import sys
 
 import mps10_backup as B
-import mps10_gui as G   # for DEFAULT_BANK only
+import mps10_settings as S
 
 
 def main(argv):
     args = [a for a in argv if not a.startswith('--')]
     force = '--force' in argv
     show_list = '--list' in argv
-    bank = os.path.abspath(args[0]) if args else G.DEFAULT_BANK
+    bank = os.path.abspath(args[0]) if args else S.default_bank()
 
     if not os.path.isdir(bank):
         print('Not a folder: %s' % bank)

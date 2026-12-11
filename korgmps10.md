@@ -242,7 +242,7 @@ The key clue was `startup_param.dat`: `User01` vs `User02` differ in one payload
 `0xFFFF − 0x64 = 0xFF9B`. Earlier attempts missed it because they tested plain byte sums
 (a byte at an odd offset weighs ×256 in a word sum) and plain word sums without the
 end-around carry and inversion. Implemented in `mps10_format.compute_checksum` /
-`recompute_checksum`; `mps10_checksum.py check|fix <bank>` checks or repairs files.
+`recompute_checksum`; `utilities/mps10_checksum.py check|fix <bank>` checks or repairs files.
 
 ---
 
@@ -398,14 +398,9 @@ It has since been solved (§7), so hand-editing the `.dat` no longer needs the S
 
 ## 13. The bank editor GUI (`mps10_gui.py`)
 
-A Tkinter desktop editor for browsing and editing an exported user bank. Two new modules:
+A Tkinter desktop editor for browsing and editing an exported user bank, laid out like the MPS-10's front panel. `mps10_gui.py` (top folder) is presentation only; everything else lives in `utilities/` (see the file table in `mps10_gui_guide.md` §2), with the data model in `utilities/mps10_format.py`: record layouts (TABLE 1–4) as field descriptors, number namespaces, typed `get_field`/`set_field` over a `bytearray`, and the `.dat` checksum.
 
-| File | Role |
-|---|---|
-| `mps10_format.py` | Pure data model: record layouts (TABLE 1–4) as field descriptors, number namespaces, typed `get_field`/`set_field` over a `bytearray`, and the `.dat` checksum (`compute_checksum` / `recompute_checksum`). No GUI. |
-| `mps10_gui.py` | The editor: `Bank` (load/save/backup/dirty), `FormBuilder` (widgets generated from the field tables), `EditorPanel` (record list + form + live reference readout), `App` (tabs, toolbar, status). |
-
-**Run it:** `python3 mps10_gui.py` (stdlib only — `tkinter`; no pip installs). It defaults to the `User02` bank; use *Browse…* to point at any `ALL_DATA2/UserNN` folder.
+**Run it:** `python3 mps10_gui.py` (stdlib only — `tkinter`; no pip installs). It defaults to the bank in `settings.json`; File > Open bank points it at any `ALL_DATA2/UserNN` folder.
 
 ### What's editable (every documented parameter)
 - **Samples** (TABLE 3): name, **Start/End/Loop Point**, Loop On/Off, Beat, Measure, BPM (×100), Category, Flag. The spec marks Start/End/Loop "cannot be changed" *via the device's own editor*, but this tool writes the bytes directly so they are editable here — noting that End Point is also the key that resolves a sample to its WAV (`End + 1 == frames`), and the device may ignore changes to these.
@@ -438,7 +433,7 @@ The bottom readout resolves links on selection: a **sample** shows its WAV file 
 - `mps10_format.recompute_checksum(buf)` writes the correct checksum (§7) on **Save** and **Save Copy…**. On load, any file whose stored checksum is wrong is listed in the status bar, and **Save** rewrites it.
 
 ### Verification done
-A standard-library `unittest` suite lives in `tests/` (run `python3 tests/run_all.py`): `test_format.py` (namespaces, field tables in range + non-overlapping, accessor round-trips, enum lists), `test_bank.py` (load, load-time backup + de-dup, dirty tracking, `save_copy`/`save_kind` byte-diff + checksum update, real-bank read-only integration), `test_checksum.py` (real device checksum vectors, carry/odd-length cases, save/save-copy recompute, bad-checksum detection, `mps10_checksum.py` CLI), `test_gui.py` (Tk smoke: tabs, buffers, restore-point status), `test_create.py` (record-creation helpers + editable region fields), `test_gui_workflows.py` (Import WAV / New Instrument flows, collapsible sections), `test_block_layout.py` (velocity × round-robin block-layout model, sample/WAV name resolution, grid + block-edit dialog). **91 tests, all pass.** The suite is hermetic — synthetic banks in a temp dir; the real bank is only ever read and is never written by a test.
+A standard-library `unittest` suite lives in `tests/` (run `python3 tests/run_all.py`): `test_format.py` (namespaces, field tables in range + non-overlapping, accessor round-trips, enum lists), `test_bank.py` (load, load-time backup + de-dup, dirty tracking, `save_copy`/`save_kind` byte-diff + checksum update, real-bank read-only integration), `test_checksum.py` (real device checksum vectors, carry/odd-length cases, save/save-copy recompute, bad-checksum detection, `mps10_checksum.py` CLI), `test_create.py` (record-creation helpers + editable region fields), `test_block_layout.py` (velocity × round-robin block-layout model, sample/WAV name resolution), plus the front-panel editor, imports, side panels, USB export and delete tests. The suite is hermetic — synthetic banks in a temp dir; the real bank is only ever read and is never written by a test.
 
 ### Still open
 Nothing checksum-related: solved in §7. The scratch scripts `checksum_battery.py` /
@@ -453,10 +448,10 @@ The GUI calls `create_backup(..., 'load')` inside `Bank.__init__`, so **a restor
 
 ### `backup_bank.py` — manual CLI
 ```
-python3 backup_bank.py                 # back up the default User02 bank
-python3 backup_bank.py /path/to/bank   # back up a specific bank
-python3 backup_bank.py --list          # list existing snapshots
-python3 backup_bank.py --force         # force a new snapshot
+python3 utilities/backup_bank.py                 # back up the default User02 bank
+python3 utilities/backup_bank.py /path/to/bank   # back up a specific bank
+python3 utilities/backup_bank.py --list          # list existing snapshots
+python3 utilities/backup_bank.py --force         # force a new snapshot
 ```
 
 ### Running the tests
@@ -465,5 +460,5 @@ python3 tests/run_all.py               # verbose; exit code 0 on success
 python3 tests/run_all.py -q            # quiet
 python3 -m unittest discover -s tests -t .   # equivalent
 ```
-51 standard-library `unittest` tests, no third-party deps. Hermetic by design: synthetic banks are built in a temp dir (`tests/helpers.py`), and the real bank is only read by integration tests that skip cleanly when it is absent. **No test ever writes to the real bank.**
+Standard-library `unittest` tests, no third-party deps. Hermetic by design: synthetic banks are built in a temp dir (`tests/helpers.py`), and the real bank is only read by integration tests that skip cleanly when it is absent. **No test ever writes to the real bank.**
 

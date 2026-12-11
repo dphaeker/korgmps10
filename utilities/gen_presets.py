@@ -17,7 +17,7 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(os.path.dirname(HERE), 'mps10_presets.py')
+OUT = os.path.join(HERE, 'mps10_presets.py')
 
 
 def parse_fx(path):
