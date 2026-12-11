@@ -54,6 +54,7 @@ In `utilities/`:
 | `mps10_preset.py` | Ableton drum rack (.adg) preset import |
 | `mps10_usage.py` | Who uses what (samples → INSTs → kit pads), for the library panel |
 | `mps10_delete.py` | Deleting kits, INSTs and samples the way the device leaves empty slots |
+| `mps10_undo.py` | Undo / redo: command history of byte changes and file moves |
 | `mps10_usb.py` | Save to a USB flash drive in the device's folder layout |
 | `mps10_audio.py` | Pad audition through the computer's audio player |
 | `mps10_backup.py` | Snapshots of every `.dat` with a manifest and content hash |
@@ -254,6 +255,29 @@ When the unit doesn't fit, it gets scroll bars (the mouse wheel scrolls it
 too).
 
 **View** menu: show or hide either panel (remembered).
+
+### Undo and redo
+
+Every change can be undone: **Edit > Undo** (Ctrl+Z, or Cmd+Z on a Mac),
+**Edit > Redo** (Ctrl+Shift+Z / Cmd+Shift+Z, or Ctrl+Y), or the **Undo** /
+**Redo** buttons at the top right. The menu says what will be undone, for
+example "Undo Change PAD Level" or "Undo Delete INST U0003".
+
+- It covers value changes, names, dragging velocity points and blocks,
+  drag and drop from the library, pasting pads, new INSTs, every import,
+  and deletes. Turning a knob or dragging counts as one step.
+- Undo jumps back to the kit, pad and page where the change was made.
+- An import's WAV files are put aside on undo (in
+  `_mps10_backups/undo_trash/`) and put back on redo, so sample numbers stay
+  gap-free.
+- Deleting a sample saves the bank straight away, so undoing or redoing it
+  saves again too.
+- Undo works on unsaved and saved changes alike; after undoing past a save,
+  press WRITE to save the result. Opening another bank or **Revert** clears
+  the history.
+
+How it works: each action is a command (`utilities/mps10_undo.py`) holding
+exactly the bytes it changed in the .dat buffers, plus any file moves.
 
 ### Deleting kits, INSTs and samples
 

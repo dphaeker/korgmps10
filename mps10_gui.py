@@ -51,6 +51,7 @@ import mps10_usb as U
 import mps10_preset as PR
 import mps10_usage as UG
 import mps10_delete as MD
+import mps10_undo as UN
 
 try:
     import mps10_presets as P
@@ -1426,6 +1427,7 @@ class PadEditPage(Page):
             if not app.pad_clip:
                 app.flash('Clipboard is empty')
                 return
+            app.label_next('Paste pad')
             buf[o:o + 16] = app.pad_clip
             app.bank.mark_dirty('kit')
             app.after_param_change(None, rebuild=True)
@@ -1750,6 +1752,7 @@ class VelocityPage(InstBase):
 
     def _grab(self, e):
         """Pick the velocity point nearest the click (drag to move it)."""
+        self.app.label_next('Drag velocity point')
         buf, o = self._point_values()
         if not buf[o + 4]:
             return
@@ -1987,6 +1990,7 @@ class BlockLayoutPage(InstBase):
         (sample, level, tune, envelope ...). Onto an empty cell of a layer
         that is on: the block moves there, so that layer gains a round robin
         and the other loses one. Returns a message for the status bar."""
+        self.app.label_next('Move block')
         buf = self.bank.buf['instrument']
         b = F.record_offset('instrument', self.app.inst_idx) + \
             self.osc_base()
@@ -3051,6 +3055,8 @@ class App(tk.Tk):
         self._usage = None
         self._block_grids = []
         self.library = self.inspector = None
+        self.history = None
+        self._next_label = None
         self._build_menu()
         self._build_toolbar()
         # status bar first, so it keeps its place when the window shrinks
@@ -3084,6 +3090,18 @@ class App(tk.Tk):
         self.path_var = tk.StringVar(value='')
         tk.Label(tb, textvariable=self.path_var, bg='#0c0c0d', fg='#8a8a92',
                  font=(FONT, 10)).pack(side='left', padx=6)
+        self.redo_btn = tk.Button(tb, text='Redo ↷', command=lambda:
+                                  self.redo(), bg='#1b1c20', fg='#c8c8cc',
+                                  activebackground='#2a2c32', relief='flat',
+                                  font=(FONT, 9), padx=6, pady=0,
+                                  highlightthickness=0, bd=0)
+        self.undo_btn = tk.Button(tb, text='↶ Undo', command=lambda:
+                                  self.undo(), bg='#1b1c20', fg='#c8c8cc',
+                                  activebackground='#2a2c32', relief='flat',
+                                  font=(FONT, 9), padx=6, pady=0,
+                                  highlightthickness=0, bd=0)
+        self.redo_btn.pack(side='right', padx=(2, 8), pady=4)
+        self.undo_btn.pack(side='right', padx=2, pady=4)
         self.sound_var = tk.StringVar(value='')
         tk.Label(tb, textvariable=self.sound_var, bg='#0c0c0d', fg='#8a8a92',
                  font=(FONT, 10), padx=10).pack(side='right', pady=4)
@@ -3115,6 +3133,13 @@ class App(tk.Tk):
         fm.add_command(label='Quit', command=self._on_close,
                        accelerator='%s+Q' % acc)
         mb.add_cascade(label='File', menu=fm)
+        em = tk.Menu(mb, tearoff=0)
+        em.add_command(label='Undo', command=self.undo,
+                       accelerator='%s+Z' % acc)
+        em.add_command(label='Redo', command=self.redo,
+                       accelerator='%s+Shift+Z' % acc)
+        mb.add_cascade(label='Edit', menu=em)
+        self.edit_menu = em
 
         sm = tk.Menu(mb, tearoff=0)
         self.v_audio = tk.BooleanVar(value=bool(self.prefs['audio_on']))
@@ -3173,6 +3198,11 @@ class App(tk.Tk):
         self.bind('<%s-q>' % mod, lambda e: self._on_close())
         if mod == 'Command':
             self.bind('<Command-s>', lambda e: self.save())
+        for mod in ('Control', 'Command'):
+            self.bind('<%s-z>' % mod, lambda e: self.undo())
+            self.bind('<%s-Z>' % mod, lambda e: self.redo())
+            self.bind('<%s-Shift-z>' % mod, lambda e: self.redo())
+        self.bind('<Control-y>', lambda e: self.redo())
 
     def _build_side_panels(self):
         self.library = LibraryPanel(self)
@@ -3218,6 +3248,92 @@ class App(tk.Tk):
         if which == 'inspector' and var.get():
             self.inspector.rebuild()
 
+    # ---- undo / redo -------------------------------------------------------
+    def label_next(self, label):
+        """Name the step the next recorded change belongs to."""
+        self._next_label = label
+
+    def _view(self):
+        return {'mode': self.mode, 'page_idx': dict(self.page_idx),
+                'kit_idx': self.kit_idx, 'pad_idx': self.pad_idx,
+                'inst_idx': self.inst_idx, 'sample_idx': self.sample_idx,
+                'osc': self.osc}
+
+    def commit(self, label=None, key=None, **kw):
+        """Record whatever changed in the bank since the last step (no-op
+        when nothing did). Every edit path ends up here."""
+        h = self.history
+        if h is None or self.bank is None or h.applying:
+            return None
+        # an explicit label wins, then the one the action announced
+        label = label or self._next_label or 'Edit'
+        step = h.commit(label, key=key or label, view=self._view(), **kw)
+        if step is not None:
+            self._next_label = None
+            self._usage = None
+            self._update_undo_ui()
+        return step
+
+    def _update_undo_ui(self):
+        h = self.history
+        u = h.undo_label() if h else ''
+        r = h.redo_label() if h else ''
+        em = getattr(self, 'edit_menu', None)
+        if em is not None:
+            em.entryconfigure(0, label='Undo %s' % u if u else 'Undo',
+                              state='normal' if u else 'disabled')
+            em.entryconfigure(1, label='Redo %s' % r if r else 'Redo',
+                              state='normal' if r else 'disabled')
+        for btn, on in ((getattr(self, 'undo_btn', None), u),
+                        (getattr(self, 'redo_btn', None), r)):
+            if btn is not None:
+                btn.configure(state='normal' if on else 'disabled')
+
+    def _restore_view(self, v):
+        if not v or self.bank is None:
+            return
+        self.mode = v['mode']
+        self.page_idx.update(v['page_idx'])
+        self.kit_idx, self.pad_idx = v['kit_idx'], v['pad_idx']
+        self.osc = v['osc']
+        insts = self.bank.valid_indices('instrument')
+        ii = v['inst_idx']
+        self.inst_idx = ii if ii in insts else (insts[0] if insts else None)
+        si = v['sample_idx']
+        sams = self.bank.valid_indices('sample')
+        self.sample_idx = si if si in sams else (sams[0] if sams else None)
+        self.layer = self.block = 0
+
+    def _apply_history(self, forward):
+        h = self.history
+        if h is None:
+            return None
+        if forward:
+            step = h.redo()
+        else:
+            self.commit()
+            step = h.undo()
+        if step is None:
+            self.flash('Nothing to %s.' % ('redo' if forward else 'undo'))
+            return None
+        self._usage = None
+        self._restore_view(step.view)
+        if self.library is not None:
+            self.library.last = None
+        self.update_status()
+        self.redraw_pads()
+        self.render_lcd()
+        self._update_undo_ui()
+        self.flash('%s: %s%s' % ('Redo' if forward else 'Undo', step.label,
+                                 ' (bank saved)' if step.saved else ''))
+        return step
+
+    def undo(self):
+        return self._apply_history(False)
+
+    def redo(self):
+        return self._apply_history(True)
+
     # ---- deleting ----------------------------------------------------------
     def delete_item(self, kind, raw, ask=True):
         """Delete a kit (reset to Init Kit), user INST or user sample after
@@ -3225,6 +3341,7 @@ class App(tk.Tk):
         b = self.bank
         if b is None:
             return False
+        self.commit()                    # earlier edits stay their own step
         if kind == 'kit':
             name = F.read_name(b.buf['kit'], 'kit', raw)
             msg = ('Reset kit U%03d "%s" to an empty Init Kit?\n\n'
@@ -3236,6 +3353,7 @@ class App(tk.Tk):
                                                parent=self):
                 return False
             MD.delete_kit(b, raw)
+            self.commit('Delete kit U%03d' % (raw + 1), merge=False)
             note = ('Kit U%03d reset to Init Kit (unsaved).' % (raw + 1))
         elif kind == 'inst':
             name = F.read_name(b.buf['instrument'], 'instrument', raw)
@@ -3254,6 +3372,7 @@ class App(tk.Tk):
                                                parent=self):
                 return False
             MD.delete_inst(b, raw)
+            self.commit('Delete INST U%04d' % raw, merge=False)
             if self.inst_idx == raw:
                 left = b.valid_indices('instrument')
                 self.set_inst(min(left, key=lambda i: abs(i - raw))
@@ -3293,6 +3412,8 @@ class App(tk.Tk):
             except Exception as e:
                 messagebox.showerror('Delete sample', str(e), parent=self)
                 return False
+            self.commit('Delete sample %04d' % raw, merge=False, saved=True,
+                        moves=[UN.FileMove(a, z) for a, z in res['moves']])
             if self.sample_idx > raw:
                 self.sample_idx -= 1
             left = b.valid_indices('sample')
@@ -3350,6 +3471,7 @@ class App(tk.Tk):
 
     def _drop_on_pad(self, p, kind, raw):
         b = self.bank
+        self.label_next('Drop %s on %s' % (kind, PAD_LONG[p]))
         if kind == 'kit':
             self.set_kit(raw)
             return None
@@ -3387,6 +3509,7 @@ class App(tk.Tk):
 
     def _drop_on_block(self, page, rc, kind, raw):
         r, c = rc
+        self.label_next('Drop %s on a block' % kind)
         cells = page.layout()[r]['cells']
         if c >= len(cells):
             self.flash('Drop it on a block (a lit cell).')
@@ -3558,6 +3681,8 @@ class App(tk.Tk):
             messagebox.showerror('Open bank', 'Not a folder: %s' % path)
             return
         self.bank = Bank(path)
+        self.history = UN.History(self.bank)
+        self._next_label = None
         self.path_var.set(path)
         self.kit_idx = 0
         self.pad_idx = 0
@@ -3613,6 +3738,8 @@ class App(tk.Tk):
                                parent=self):
             self.bank.discard_new_wavs()
             self.bank.load()
+            if self.history is not None:
+                self.history.reset()
             self.after_param_change(None, rebuild=True)
 
     def backup_now(self):
@@ -3644,6 +3771,7 @@ class App(tk.Tk):
             self.status_var.set('UNSAVED: %s   press WRITE to save%s'
                                 % (', '.join(parts), rp_txt))
         self.btn_write.set_lit(b.needs_save(), LED_RED)
+        self._update_undo_ui()
 
     def flash(self, text, ms=4000):
         self.status_var.set(text)
@@ -3931,6 +4059,7 @@ class App(tk.Tk):
     def assign_inst_to_pad(self):
         if self.inst_idx is None:
             return
+        self.label_next('Put INST on %s' % PAD_LONG[self.pad_idx])
         o = F.record_offset('kit', self.kit_idx) + 640 + 16 * self.pad_idx
         F.set_field(self.bank.buf['kit'], o, 'u16',
                     F.INST_USER_BASE + self.inst_idx)
@@ -4020,6 +4149,7 @@ class App(tk.Tk):
                                       initialvalue='NEW INST', parent=self)
         if not name or not name.strip():
             return
+        self.label_next('New INST')
         try:
             idx = self.bank.new_instrument(name)
         except ValueError as e:
@@ -4032,6 +4162,7 @@ class App(tk.Tk):
 
     def import_preset(self, path=None):
         """A drum preset (Ableton Drum Rack .adg) -> INSTs + kit."""
+        self.label_next('Import drum preset')
         if self.bank is None or not self.bank.is_loaded('instrument'):
             return None
         if path is None:
@@ -4062,6 +4193,7 @@ class App(tk.Tk):
         return UsbExportDialog(self, drive)
 
     def new_inst_from_wavs(self, paths=None):
+        self.label_next('New INST from WAVs')
         """Quick INST: pick 1-16 WAVs, preview the layout, create."""
         if self.bank is None or not self.bank.is_loaded('instrument'):
             return
@@ -4075,6 +4207,7 @@ class App(tk.Tk):
 
     def import_folder(self, root=None):
         """Batch: one INST per instrument folder, then kits."""
+        self.label_next('Import WAV folder')
         if self.bank is None or not self.bank.is_loaded('instrument'):
             return
         if root is None:
@@ -4155,6 +4288,11 @@ class App(tk.Tk):
             self.set_mode('kit')
 
     def after_param_change(self, p, rebuild=False):
+        if p is not None and getattr(p, 'label', None) and \
+                p.kind not in ('action', 'info', 'header'):
+            self.commit('Change %s' % p.label)
+        else:
+            self.commit()
         if self.bank:
             self.update_status()
             self.redraw_pads()
@@ -4169,6 +4307,7 @@ class App(tk.Tk):
 
     # ---- LCD -----------------------------------------------------------
     def render_lcd(self):
+        self.commit()                    # record any edit not yet recorded
         for w in self.lcd.winfo_children():
             w.destroy()
         for m, b in self.mode_btns.items():

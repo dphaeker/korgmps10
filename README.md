@@ -31,6 +31,8 @@ directly on the `.dat` files of an "All User Data" export
   INSTs and kits (pads 1-10 first, hi-hats choke each other), or import an
   Ableton drum rack preset (.adg).
 - **Save to a USB flash drive** in the folder layout the MPS-10 expects.
+- **Undo and redo everything** (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z), including
+  imports and deletes.
 - **Safe by default.** A backup of every `.dat` is taken when a bank is
   opened, each save backs up first, and checksums are recomputed so the
   device accepts the files.

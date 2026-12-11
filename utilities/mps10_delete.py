@@ -155,7 +155,8 @@ def delete_sample(bank, si):
 
     Returns a dict: cleared (blocks that lost their sample), renumbered
     (blocks pointed at a new number), moved (samples shifted down), wav
-    (where the deleted WAV was kept, or ''), backup (snapshot folder)."""
+    (where the deleted WAV was kept, or ''), backup (snapshot folder),
+    moves ([(src, dst)] file moves done, in order, so they can be undone)."""
     moves, wav, problems = sample_delete_plan(bank, si)
     if problems:
         raise ValueError('\n'.join(problems))
@@ -185,18 +186,21 @@ def delete_sample(bank, si):
         bank.mark_dirty('instrument')
     # 3. files: keep the deleted WAV in the backups, shift the rest down
     kept = ''
+    done = []                       # (src, dst) file moves, in order
     if wav and os.path.exists(wav):
         d = os.path.join(bank.backup_dir(), 'deleted_samples')
         os.makedirs(d, exist_ok=True)
         kept = os.path.join(d, '%s_%s' % (time.strftime('%Y%m%d_%H%M%S'),
                                           os.path.basename(wav)))
         shutil.move(wav, kept)
+        done.append((wav, kept))
     sdir = os.path.join(bank.path, S.sample_subdir())
     renamed = {}
     for old, new, path in moves:
         if path and os.path.exists(path):
             dst = os.path.join(sdir, '%04d.WAV' % new)
             os.replace(path, dst)
+            done.append((path, dst))
             renamed[os.path.abspath(path)] = dst
     bank.new_wavs = [renamed.get(os.path.abspath(p), p)
                      for p in bank.new_wavs
@@ -208,4 +212,5 @@ def delete_sample(bank, si):
     # 4. the .dat files must match the renamed WAVs, so save now
     bank.save_all()
     return {'cleared': cleared, 'renumbered': renumbered,
-            'moved': len(moves), 'wav': kept, 'backup': snap}
+            'moved': len(moves), 'wav': kept, 'backup': snap,
+            'moves': done}
