@@ -239,6 +239,25 @@ editing work the same.
 **View** menu: show or hide either panel (remembered). On a screen narrower
 than about 2080 pixels the inspector starts hidden.
 
+### Deleting kits, INSTs and samples
+
+Right-click a kit, INST or sample in the library (Control-click works on a
+Mac too) for **Go to**, **Play** and **Delete**. Each delete first says what
+else will change:
+
+- **Kit:** the kit is reset to an empty "Init Kit". The MPS-10 always has 100
+  user kits, so the slot stays. Saved when you press WRITE.
+- **INST:** the slot is emptied the way the device leaves an unused INST, and
+  every kit pad that played it is switched OFF. Its samples stay. Saved when
+  you press WRITE.
+- **Sample:** the samples after it move down one number (record and
+  `SAMPLE/NNNN.WAV` together) so the numbering stays without gaps, like the
+  device writes it. INST blocks that used a moved sample are renumbered, and
+  blocks that played the deleted one are left empty. WAV files are renamed,
+  so the bank is **saved straight away**, together with any other unsaved
+  edits. A snapshot of every .dat is taken first, and the deleted WAV is
+  kept in `_mps10_backups/deleted_samples/`.
+
 ### Building INSTs and kits from WAV files
 
 **New INST from WAVs…** (INST page, SAMPLE page) — pick 1-16 WAVs. A preview

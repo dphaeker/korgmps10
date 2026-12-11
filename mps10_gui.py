@@ -46,6 +46,7 @@ import mps10_audio as A
 import mps10_usb as U
 import mps10_preset as PR
 import mps10_usage as UG
+import mps10_delete as MD
 
 try:
     import mps10_presets as P
@@ -2333,6 +2334,10 @@ MODE_LABELS = [('kit', 'KIT'), ('inst', 'INST'), ('sample', 'SAMPLE'),
 LIB_W = 310          # left library panel
 INSP_W = 492         # right inspector panel
 PANEL_BG = '#101114'
+# Right click is Button-2 in Tk on macOS, Button-3 elsewhere; Control-click
+# is the one-button Mac habit.
+RIGHT_CLICK = (('<Button-2>', '<Control-Button-1>') if sys.platform ==
+               'darwin' else ('<Button-3>',))
 
 
 class _Tabs(tk.Frame):
@@ -2463,6 +2468,9 @@ class LibraryPanel(tk.Frame):
             l.lb.bind('<ButtonPress-1>', self._press, add='+')
             l.lb.bind('<B1-Motion>', lambda e, k=kind: self._motion(e, k))
             l.lb.bind('<ButtonRelease-1>', self._release, add='+')
+            if kind != 'file':
+                for seq in RIGHT_CLICK:
+                    l.lb.bind(seq, lambda e, k=kind: self._menu(e, k))
         self.browse.pack(fill='both', expand=True)
         btns = tk.Frame(self, bg=PANEL_BG)
         btns.pack(side='bottom', fill='x', padx=6, pady=(0, 6))
@@ -2632,6 +2640,39 @@ class LibraryPanel(tk.Frame):
             app.render_lcd()
         else:
             self.show_details(kind, raw)
+
+    # ---- right-click menu ---------------------------------------------
+    def _menu(self, e, kind):
+        """Right-click on a kit, INST or sample: select it, then offer
+        Go to / Play / Delete."""
+        lb = self.lists[kind].lb
+        i = lb.nearest(e.y)
+        if i < 0 or i >= lb.size():
+            return 'break'
+        lb.selection_clear(0, 'end')
+        lb.selection_set(i)
+        lb.activate(i)
+        raw = self.lists[kind].selected()
+        if raw is None:
+            return 'break'
+        m = tk.Menu(self, tearoff=0)
+        word = {'kit': 'kit', 'inst': 'INST', 'sample': 'sample'}[kind]
+        m.add_command(label='Go to this %s' % word,
+                      command=lambda: self.picked(kind))
+        if kind != 'kit':
+            m.add_command(label='Play', command=lambda: (
+                setattr(self, 'last', (kind, raw)), self.play(kind)))
+        m.add_separator()
+        m.add_command(label={'kit': 'Delete kit (reset to Init Kit)...',
+                             'inst': 'Delete INST...',
+                             'sample': 'Delete sample...'}[kind],
+                      command=lambda: self.app.delete_item(kind, raw))
+        self._ctx = m
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+        return 'break'
 
     # ---- details -------------------------------------------------------
     def _text(self, parts):
@@ -3127,6 +3168,101 @@ class App(tk.Tk):
         self.layout_panels()
         if which == 'inspector' and var.get():
             self.inspector.rebuild()
+
+    # ---- deleting ----------------------------------------------------------
+    def delete_item(self, kind, raw, ask=True):
+        """Delete a kit (reset to Init Kit), user INST or user sample after
+        saying what else changes. Returns True if something was deleted."""
+        b = self.bank
+        if b is None:
+            return False
+        if kind == 'kit':
+            name = F.read_name(b.buf['kit'], 'kit', raw)
+            msg = ('Reset kit U%03d "%s" to an empty Init Kit?\n\n'
+                   'All its pads, effects and settings are cleared. The kit '
+                   'slot itself stays (the MPS-10 always has 100 user '
+                   'kits). Nothing is written until you press WRITE.'
+                   % (raw + 1, name))
+            if ask and not messagebox.askyesno('Delete kit', msg,
+                                               parent=self):
+                return False
+            MD.delete_kit(b, raw)
+            note = ('Kit U%03d reset to Init Kit (unsaved).' % (raw + 1))
+        elif kind == 'inst':
+            name = F.read_name(b.buf['instrument'], 'instrument', raw)
+            pads = MD.pads_using_inst(b, F.INST_USER_BASE + raw)
+            kits = sorted({k for k, _p in pads})
+            msg = 'Delete INST U%04d "%s"?\n\n' % (raw, name)
+            if pads:
+                msg += ('%d pad(s) in %d kit(s) play it and will be switched '
+                        'OFF: %s.\n\n' % (
+                            len(pads), len(kits),
+                            ', '.join('U%03d' % (k + 1) for k in kits[:12]) +
+                            (' ...' if len(kits) > 12 else '')))
+            msg += ('Its samples stay in the bank. Nothing is written until '
+                    'you press WRITE.')
+            if ask and not messagebox.askyesno('Delete INST', msg,
+                                               parent=self):
+                return False
+            MD.delete_inst(b, raw)
+            if self.inst_idx == raw:
+                left = b.valid_indices('instrument')
+                self.set_inst(min(left, key=lambda i: abs(i - raw))
+                              if left else 0)
+            note = ('INST U%04d deleted, %d pad(s) switched off '
+                       '(unsaved).' % (raw, len(pads)))
+        elif kind == 'sample':
+            name = b.sample_label(F.SAMPLE_USER_BASE + raw)
+            moves, wav, problems = MD.sample_delete_plan(b, raw)
+            if problems:
+                messagebox.showwarning('Delete sample', '\n'.join(problems),
+                                       parent=self)
+                return False
+            users = self.usage().sample_users.get(raw, [])
+            blocks = MD.blocks_using_sample(b, raw)
+            insts = sorted({u[0] for u in users})
+            msg = 'Delete sample %04d "%s"?\n\n' % (raw, name)
+            if blocks:
+                msg += ('%d block(s) point at it and will be left empty%s.'
+                        '\n\n' % (blocks, (' (INST %s)' % ', '.join(
+                            'U%04d' % i for i in insts[:10])) if insts
+                            else ''))
+            if moves:
+                msg += ('The %d sample(s) after it move down one number so '
+                        'the numbering has no gap, the way the MPS-10 writes '
+                        'it. INSTs that use them are updated to match.\n\n'
+                        % len(moves))
+            msg += ('Because WAV files are renamed, the bank is saved right '
+                    'away (including any other unsaved edits). A backup of '
+                    'every .dat file is made first and the WAV is kept in '
+                    'the backup folder.')
+            if ask and not messagebox.askyesno('Delete sample', msg,
+                                               icon='warning', parent=self):
+                return False
+            try:
+                res = MD.delete_sample(b, raw)
+            except Exception as e:
+                messagebox.showerror('Delete sample', str(e), parent=self)
+                return False
+            if self.sample_idx > raw:
+                self.sample_idx -= 1
+            left = b.valid_indices('sample')
+            if left and self.sample_idx not in left:
+                self.sample_idx = min(left, key=lambda i: abs(i - raw))
+            note = ('Sample %04d deleted and saved: %d moved down, '
+                       '%d block(s) renumbered, %d cleared.'
+                       % (raw, res['moved'], res['renumbered'],
+                          res['cleared']))
+        else:
+            return False
+        if self.library is not None:
+            self.library.last = None
+        self._usage = None
+        self.update_status()
+        self.redraw_pads()
+        self.render_lcd()
+        self.flash(note, ms=8000)
+        return True
 
     def usage(self):
         if self._usage is None and self.bank is not None:
