@@ -41,6 +41,7 @@ import mps10_format as F
 import mps10_backup as MB
 import mps10_settings as S
 from mps10_bank import Bank
+import mps10_import as MI
 
 try:
     import mps10_presets as P
@@ -451,6 +452,377 @@ class Chooser(tk.Toplevel):
         raw = self.items[sel[0]]
         self.destroy()
         self.on_pick(raw)
+
+
+# ------------------------------------------------------------ import -------
+class _Dialog(tk.Toplevel):
+    """Dark, LCD-coloured dialog with a button bar at the bottom."""
+
+    def __init__(self, app, title, w=720, h=560):
+        super().__init__(app)
+        self.app = app
+        self.title(title)
+        self.configure(bg=LCD_BG)
+        self.transient(app)
+        self.geometry('%dx%d+%d+%d' % (w, h, app.winfo_rootx() + 160,
+                                       app.winfo_rooty() + 40))
+        tk.Label(self, text=title, bg=LCD_BG, fg=LCD_FG, font=F_LCD_TITLE,
+                 anchor='w').pack(fill='x', padx=12, pady=(10, 4))
+        self.bar = tk.Frame(self, bg=PANEL)
+        self.bar.pack(side='bottom', fill='x')
+        self.status = tk.Label(self.bar, text='', bg=PANEL, fg=LCD_DIM,
+                               font=F_LCD_S, anchor='w', justify='left')
+        self.status.pack(side='left', fill='x', expand=True, padx=10)
+        self.bind('<Escape>', lambda e: self.destroy())
+
+    def button(self, text, cmd, w=96):
+        b = PanelButton(self.bar, text, cmd, w=w, h=30, led=False)
+        b.pack(side='right', padx=6, pady=6)
+        return b
+
+    def row(self, parent=None):
+        f = tk.Frame(parent or self, bg=LCD_BG)
+        f.pack(fill='x', padx=12, pady=2)
+        return f
+
+    def label(self, parent, text, fg=LCD_DIM, w=None):
+        lab = tk.Label(parent, text=text, bg=LCD_BG, fg=fg, font=F_LCD,
+                       anchor='w')
+        if w:
+            lab.configure(width=w)
+        lab.pack(side='left')
+        return lab
+
+    def entry(self, parent, var, w=26):
+        e = tk.Entry(parent, textvariable=var, width=w, bg='#15171c',
+                     fg=LCD_FG, insertbackground=LCD_FG, relief='flat',
+                     font=F_LCD, highlightthickness=1,
+                     highlightbackground=LCD_BOX, highlightcolor=LCD_CURSOR)
+        e.pack(side='left', padx=4)
+        return e
+
+    def check(self, parent, text, var, cmd=None, fg=LCD_FG):
+        c = tk.Checkbutton(parent, text=text, variable=var, command=cmd,
+                           bg=LCD_BG, fg=fg, selectcolor='#15171c',
+                           activebackground=LCD_BG, activeforeground=fg,
+                           highlightthickness=0, font=F_LCD, anchor='w')
+        c.pack(side='left', padx=(0, 10))
+        return c
+
+    def radio(self, parent, text, var, value, cmd=None):
+        r = tk.Radiobutton(parent, text=text, variable=var, value=value,
+                           command=cmd, bg=LCD_BG, fg=LCD_FG,
+                           selectcolor='#15171c', activebackground=LCD_BG,
+                           activeforeground=LCD_FG, highlightthickness=0,
+                           font=F_LCD)
+        r.pack(side='left', padx=(0, 8))
+        return r
+
+    def modal(self):
+        try:
+            self.grab_set()
+        except tk.TclError:
+            pass
+
+
+def _default_inst_name(paths):
+    """Shared start of the file names (minus velocity / round-robin tails),
+    else the folder name."""
+    stems = [os.path.splitext(os.path.basename(p))[0] for p in paths]
+    pre = os.path.commonprefix(stems) if len(stems) > 1 else \
+        MI.VEL_FILE.split(stems[0])[0] if stems else ''
+    pre = pre.rstrip(' _-')
+    pre = MI.VEL_FILE.sub('', pre).rstrip(' _-V')
+    if len(pre) < 3 and paths:
+        pre = os.path.basename(os.path.dirname(paths[0]))
+    return MI.short_name(pre.replace('_', ' ').strip() or 'NEW INST')
+
+
+class QuickInstDialog(_Dialog):
+    """New INST from 1-16 WAVs: shows where each file lands (velocity layer,
+    round robin, block) before anything is written."""
+
+    MAX_FILES = 16
+
+    def __init__(self, app, paths):
+        super().__init__(app, 'New INST from WAV files', 760, 560)
+        self.paths = sorted(paths, key=MI._natural)[:self.MAX_FILES]
+        self.dropped = len(paths) - len(self.paths)
+        self.name = tk.StringVar(value=_default_inst_name(self.paths))
+        self.mode = tk.StringVar(value='auto')
+        self.osc2 = tk.BooleanVar(value=True)
+        self.cat = tk.StringVar(value='IMPORT')
+        self.assign = tk.BooleanVar(value=True)
+        r = self.row()
+        self.label(r, 'Name', w=12)
+        self.entry(r, self.name)
+        r = self.row()
+        self.label(r, 'Files are', w=12)
+        for text, v in (('auto-detect', 'auto'),
+                        ('velocity layers', 'velocity'),
+                        ('round robins', 'roundrobin')):
+            self.radio(r, text, self.mode, v, self.refresh)
+        r = self.row()
+        self.label(r, '', w=12)
+        self.check(r, 'Use OSC2 for more than 8 files (experimental: '
+                   'velocity split)', self.osc2, self.refresh, fg=WARN)
+        r = self.row()
+        self.label(r, 'Category', w=12)
+        self.entry(r, self.cat, 16)
+        self.label(r, '(created for the INST and its samples)')
+        r = self.row()
+        self.label(r, '', w=12)
+        self.check(r, 'Assign to %s of the current KIT'
+                   % PAD_LONG[app.pad_idx], self.assign)
+        tk.Label(self, text='Layout (layer 1 = loudest, A-H = blocks)',
+                 bg=LCD_BG, fg=LCD_CYAN, font=F_LCD_B, anchor='w').pack(
+                     fill='x', padx=12, pady=(8, 0))
+        self.text = tk.Text(self, bg='#0b0c0f', fg=LCD_FG, font=(FONT, 11),
+                            relief='flat', height=12, wrap='none',
+                            highlightthickness=0)
+        self.text.pack(fill='both', expand=True, padx=12, pady=4)
+        self.button('Cancel', self.destroy)
+        self.ok_btn = self.button('Create', self.create)
+        self.name.trace_add('write', lambda *a: None)
+        self.bind('<Return>', lambda e: self.create())
+        self.refresh()
+        self.modal()
+
+    def plan(self):
+        return MI.InstPlan(self.name.get() or 'NEW INST', self.paths,
+                           self.mode.get(), self.osc2.get())
+
+    def refresh(self):
+        p = self.plan()
+        self.text.configure(state='normal')
+        self.text.delete('1.0', 'end')
+        self.text.insert('end', '\n'.join(MI.plan_lines(p)))
+        self.text.configure(state='disabled')
+        note = p.summary()
+        if self.dropped:
+            note += '  -  only the first %d files are used' % self.MAX_FILES
+        self.status.configure(text=note)
+
+    def create(self):
+        app, bank = self.app, self.app.bank
+        p = self.plan()
+        if not p.used:
+            return
+        report = []
+        try:
+            icat = MI.ensure_category(bank, 'instcategory', self.cat.get())
+            scat = MI.ensure_category(bank, 'samplecategory', self.cat.get())
+            idx = MI.apply_plan(bank, p, icat, scat, {}, report)
+        except (ValueError, OSError) as e:
+            messagebox.showerror('New INST', str(e), parent=self)
+            return
+        self.destroy()
+        app.set_inst(idx)
+        if self.assign.get() and bank.is_loaded('kit'):
+            o = F.record_offset('kit', app.kit_idx) + 640 + 16 * app.pad_idx
+            F.set_field(bank.buf['kit'], o, 'u16', F.INST_USER_BASE + idx)
+            bank.mark_dirty('kit')
+        app.mode = 'inst'
+        app.page_idx['inst'] = 0
+        app.after_param_change(None, rebuild=True)
+        app.flash('Created INST "%s" from %d WAVs (not written yet: WRITE '
+                  'or Save copy)' % (p.name, len(p.used)), 8000)
+        if report:
+            messagebox.showwarning('New INST', '\n'.join(report[:12]),
+                                   parent=app)
+
+
+class BatchImportDialog(_Dialog):
+    """Import a folder tree of WAVs: one INST per instrument folder, then
+    kits with the drums laid out like the preset kits."""
+
+    def __init__(self, app, root):
+        super().__init__(app, 'Import a folder of WAVs', 900, 640)
+        self.root_dir = root
+        base = os.path.basename(root.rstrip('/\\')) or 'IMPORT'
+        self.osc2 = tk.BooleanVar(value=True)
+        self.cat = tk.StringVar(value=MI.short_name(base, 24))
+        self.kits = tk.BooleanVar(value=True)
+        self.kit_name = tk.StringVar(value=MI.short_name(base, 21))
+        self.rows = []
+        self.info = tk.Label(self, text='', bg=LCD_BG, fg=LCD_DIM,
+                             font=F_LCD_S, anchor='w', justify='left')
+        self.info.pack(fill='x', padx=12)
+        r = self.row()
+        self.check(r, 'Use OSC2 for instruments with more than 8 velocity '
+                   'layers (experimental)', self.osc2, self.rescan, fg=WARN)
+        r = self.row()
+        self.label(r, 'Category', w=10)
+        self.entry(r, self.cat, 24)
+        self.check(r, 'Make kits named', self.kits, self.update_pads)
+        self.entry(r, self.kit_name, 21)
+        r = self.row()
+        for text, cmd in (('All', lambda: self.tick(True)),
+                          ('None', lambda: self.tick(False)),
+                          ('No loops', self.no_loops)):
+            PanelButton(r, text, cmd, w=78, h=24, led=False,
+                        font=(FONT, 9)).pack(side='left', padx=(0, 6))
+        tk.Label(r, text='Click a name to rename it. Loops start unticked.',
+                 bg=LCD_BG, fg=LCD_DIM, font=F_LCD_S).pack(side='left',
+                                                          padx=8)
+        hdr = tk.Frame(self, bg=LCD_TAB)
+        hdr.pack(fill='x', padx=12, pady=(6, 0))
+        for text, w in (('', 3), ('INST name', 29), ('Kit pad', 8),
+                        ('Layout', 60)):
+            tk.Label(hdr, text=text, width=w, bg=LCD_TAB, fg=LCD_DIM,
+                     font=F_LCD_S, anchor='w').pack(side='left')
+        wrap = tk.Frame(self, bg=LCD_BG)
+        wrap.pack(fill='both', expand=True, padx=12, pady=(0, 6))
+        self.canvas = tk.Canvas(wrap, bg=LCD_BG, highlightthickness=0)
+        sb = tk.Scrollbar(wrap, command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=sb.set)
+        sb.pack(side='right', fill='y')
+        self.canvas.pack(side='left', fill='both', expand=True)
+        self.inner = tk.Frame(self.canvas, bg=LCD_BG)
+        self.canvas.create_window(0, 0, window=self.inner, anchor='nw')
+        self.inner.bind('<Configure>', lambda e: self.canvas.configure(
+            scrollregion=self.canvas.bbox('all')))
+        for seq, d in (('<MouseWheel>', None), ('<Button-4>', -1),
+                       ('<Button-5>', 1)):
+            self.canvas.bind_all(seq, lambda e, d=d: self._wheel(e, d))
+        self.bind('<Destroy>', self._unbind)
+        self.button('Cancel', self.destroy)
+        self.ok_btn = self.button('Import', self.run)
+        self.rescan()
+        self.modal()
+
+    def _wheel(self, e, d):
+        if d is None:
+            d = -1 if e.delta > 0 else 1
+        self.canvas.yview_scroll(d, 'units')
+
+    def _unbind(self, e):
+        if e.widget is self:
+            for seq in ('<MouseWheel>', '<Button-4>', '<Button-5>'):
+                self.canvas.unbind_all(seq)
+
+    # ---- list ----------------------------------------------------------
+    def rescan(self):
+        old = {tuple(r['plan'].paths): r for r in self.rows}
+        self.plans = MI.scan_folder(self.root_dir, self.osc2.get())
+        for w in self.inner.winfo_children():
+            w.destroy()
+        self.rows = []
+        for p in self.plans:
+            prev = old.get(tuple(p.paths))
+            row = {'plan': p,
+                   'on': tk.BooleanVar(value=prev['on'].get() if prev
+                                       else p.include),
+                   'name': tk.StringVar(value=prev['name'].get() if prev
+                                        else p.name)}
+            f = tk.Frame(self.inner, bg=LCD_BG)
+            f.pack(fill='x')
+            tk.Checkbutton(f, variable=row['on'], command=self.update_pads,
+                           bg=LCD_BG, fg=LCD_FG, selectcolor='#15171c',
+                           activeforeground=LCD_FG,
+                           activebackground=LCD_BG, highlightthickness=0
+                           ).pack(side='left')
+            tk.Entry(f, textvariable=row['name'], width=27, bg=LCD_BG,
+                     fg=LCD_FG, insertbackground=LCD_FG, relief='flat',
+                     font=F_LCD, highlightthickness=0).pack(side='left',
+                                                           padx=(2, 6))
+            row['pad'] = tk.Label(f, text='', width=8, bg=LCD_BG, fg=LCD_CYAN,
+                                  font=F_LCD_S, anchor='w')
+            row['pad'].pack(side='left')
+            tk.Label(f, text=('loop, ' if p.loop else '') + p.summary(),
+                     bg=LCD_BG, fg=LCD_DIM, font=F_LCD_S, anchor='w'
+                     ).pack(side='left')
+            self.rows.append(row)
+        nfiles = sum(len(p.paths) for p in self.plans)
+        self.info.configure(text='%s\nFound %d instruments in %d WAV files.'
+                            % (self.root_dir, len(self.plans), nfiles))
+        self.update_pads()
+
+    def tick(self, on):
+        for r in self.rows:
+            r['on'].set(on)
+        self.update_pads()
+
+    def no_loops(self):
+        for r in self.rows:
+            if r['plan'].loop:
+                r['on'].set(False)
+        self.update_pads()
+
+    def chosen(self):
+        return [r for r in self.rows if r['on'].get()]
+
+    def update_pads(self):
+        """Preview which kit and pad each ticked INST will land on."""
+        for r in self.rows:
+            r['pad'].configure(text='')
+        chosen = self.chosen()
+        if self.kits.get():
+            todo = [(i, r['plan'].source) for i, r in enumerate(chosen)]
+            k = 1
+            while todo:
+                pads, todo = MI.layout_kit(todo)
+                for pad, i in sorted(pads.items()):
+                    lab = chosen[i]['pad']
+                    if not lab.cget('text'):
+                        lab.configure(text=('K%d ' % k if k > 1 else '') +
+                                      PAD_NAMES[pad])
+                k += 1
+        nwav = len({p for r in chosen for p in r['plan'].used})
+        self.status.configure(text='%d INSTs, %d samples will be imported'
+                              % (len(chosen), nwav))
+
+    # ---- import --------------------------------------------------------
+    def run(self):
+        app, bank = self.app, self.app.bank
+        chosen = self.chosen()
+        if not chosen:
+            return
+        self.ok_btn.enabled = False
+        self.ok_btn.draw()
+        report, made, cache = [], [], {}
+        err = None
+        try:
+            icat = MI.ensure_category(bank, 'instcategory', self.cat.get())
+            scat = MI.ensure_category(bank, 'samplecategory', self.cat.get())
+            for n, r in enumerate(chosen):
+                p = r['plan']
+                p.name = MI.short_name(r['name'].get() or p.name)
+                self.status.configure(text='Importing %d of %d: %s'
+                                      % (n + 1, len(chosen), p.name))
+                self.update()
+                made.append((MI.apply_plan(bank, p, icat, scat, cache,
+                                           report), p.source))
+            kits = []
+            if self.kits.get() and made:
+                kits = MI.make_kits(bank, made, self.kit_name.get() or
+                                    self.cat.get() or 'IMPORT')
+        except (ValueError, OSError) as e:
+            err = str(e)
+            kits = []
+        self.destroy()
+        if made:
+            app.set_inst(made[0][0])
+        if kits:
+            app.kit_idx = kits[0]
+            app.mode = 'kit'
+            app.page_idx['kit'] = 0
+        app.after_param_change(None, rebuild=True)
+        msg = ('Imported %d INSTs (%d samples)' % (len(made), len(cache)))
+        if kits:
+            msg += ' and made %d kit(s): %s' % (len(kits), ', '.join(
+                'U%03d' % (k + 1) for k in kits))
+        msg += ('.\n\nNothing is written to the bank yet: use WRITE, or Save '
+                'copy to try it on the MPS-10 first. Revert undoes the '
+                'import.')
+        if err:
+            msg = 'Stopped: %s\n\n%s' % (err, msg)
+        if report:
+            msg += '\n\n' + '\n'.join(report[:8])
+            if len(report) > 8:
+                msg += '\n... and %d more' % (len(report) - 8)
+        (messagebox.showwarning if err else messagebox.showinfo)(
+            'Import folder', msg, parent=app)
 
 
 class ParamList(tk.Frame):
@@ -1107,6 +1479,10 @@ class InstBase(Page):
                     rebuild=True, width=24),
               Param('New INST...', 'action', action=app.new_instrument,
                     fmt=lambda: 'create'),
+              Param('New INST from WAVs...', 'action',
+                    action=app.new_inst_from_wavs, fmt=lambda: '1-16 files'),
+              Param('Import a folder...', 'action',
+                    action=app.import_folder, fmt=lambda: 'INSTs + kits'),
               Param('PAD#', 'enum', get=lambda: app.pad_idx,
                     set=app.select_pad_silent, opts=PAD_OPTS, rebuild=True)]
         self.plist = ParamList(body, app, ps)
@@ -1166,7 +1542,12 @@ class InstTopPage(InstBase):
                      opts=F.TRIGGER_TYPE, color=col),
                    f('instrument', i, ob + 1, '%s Mono/Poly' % osc,
                      opts=F.MONO_POLY, color=col)]
-        ps += [Param('New INST...', 'action', action=app.new_instrument,
+        ps += [Param('Create', 'header'),
+               Param('New INST from WAVs...', 'action',
+                     action=app.new_inst_from_wavs, fmt=lambda: '1-16 files'),
+               Param('Import a folder...', 'action',
+                     action=app.import_folder, fmt=lambda: 'INSTs + kits'),
+               Param('New empty INST...', 'action', action=app.new_instrument,
                      fmt=lambda: 'create')]
         self.plist = ParamList(body, app, ps, height=app.LCD_BODY_H,
                                label_w=17)
@@ -1425,12 +1806,14 @@ class SampleTopPage(Page):
         tk.Label(bar, text='%d user samples' % len(items), bg=LCD_BG,
                  fg=LCD_DIM, font=F_LCD_S).pack(side='left')
         ps = [Param('Import WAV...', 'action', action=app.import_wav,
-                    fmt=lambda: 'import')]
+                    fmt=lambda: 'import'),
+              Param('New INST from WAVs...', 'action',
+                    action=app.new_inst_from_wavs, fmt=lambda: '1-16 files')]
         self.plist = ParamList(body, app, ps)
         self.plist.pack(fill='x')
         if app.sample_idx is None and items:
             app.sample_idx = items[0][0]
-        self.list = LcdList(body, items, app.sample_idx, self._pick, height=11)
+        self.list = LcdList(body, items, app.sample_idx, self._pick, height=10)
         self.list.pack(fill='both', expand=True, padx=6, pady=4)
 
     def _pick(self, si):
@@ -1593,6 +1976,8 @@ class DataPage(Page):
                     fmt=lambda: 'write'),
               Param('Save copy to folder...', 'action', action=app.save_copy,
                     fmt=lambda: 'save'),
+              Param('Import WAV folder...', 'action',
+                    action=app.import_folder, fmt=lambda: 'import'),
               Param('Revert unsaved edits', 'action', action=app.revert,
                     fmt=lambda: 'revert'),
               Param('Backup now', 'action', action=app.backup_now,
@@ -1881,6 +2266,7 @@ class App(tk.Tk):
             return
         if messagebox.askyesno('Revert', 'Discard all unsaved changes?',
                                parent=self):
+            self.bank.discard_new_wavs()
             self.bank.load()
             self.after_param_change(None, rebuild=True)
 
@@ -2144,6 +2530,33 @@ class App(tk.Tk):
         self.mode = 'inst'
         self.page_idx['inst'] = 0
         self.after_param_change(None, rebuild=True)
+
+    def new_inst_from_wavs(self, paths=None):
+        """Quick INST: pick 1-16 WAVs, preview the layout, create."""
+        if self.bank is None or not self.bank.is_loaded('instrument'):
+            return
+        if paths is None:
+            paths = filedialog.askopenfilenames(
+                title='Choose 1-16 WAV files for the new INST',
+                filetypes=[('WAV audio', '*.WAV *.wav'), ('All files', '*.*')])
+        paths = [p for p in (paths or ()) if MI.is_wav(p)]
+        if paths:
+            return QuickInstDialog(self, paths)
+
+    def import_folder(self, root=None):
+        """Batch: one INST per instrument folder, then kits."""
+        if self.bank is None or not self.bank.is_loaded('instrument'):
+            return
+        if root is None:
+            root = filedialog.askdirectory(
+                title='Choose a folder of WAVs (sub-folders are searched)')
+        if not root:
+            return
+        if not MI._has_wavs(root):
+            messagebox.showinfo('Import folder', 'No WAV files in:\n%s'
+                                % root, parent=self)
+            return
+        return BatchImportDialog(self, root)
 
     def import_wav(self):
         src = filedialog.askopenfilename(
