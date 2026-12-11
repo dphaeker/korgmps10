@@ -55,9 +55,8 @@ def osc_layers(buf, o, osc_base):
     for li in range(8):
         bottom = buf[b + 20 + 8 * li]
         rr = buf[b + 21 + 8 * li] + 1
-        if bottom == 0:
-            continue
-        out.append((bottom, blk, rr))
+        if bottom and blk < 8:                     # unused layers still
+            out.append((bottom, blk, min(rr, 8 - blk)))   # take blocks
         blk += rr
     return out
 

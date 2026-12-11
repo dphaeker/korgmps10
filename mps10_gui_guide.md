@@ -136,6 +136,33 @@ PAD EDIT screen on p.21):
 | Esc | EXIT |
 | Ctrl-S (Cmd-S on a Mac) | WRITE |
 
+### Importing a drum preset
+
+**File > Import drum preset (Ableton .adg)…** (also on the INST page) reads an
+Ableton Live Drum Rack preset, such as `_PRESETS/Ableton/SDD 1 Kit.adg` in the
+Super Dead Drums pack. An `.adg` is gzipped XML, so it is plain text: each pad
+gives its name, its sample zones with velocity ranges, its choke group,
+volume, pan and transpose. Every pad becomes an INST that keeps the preset's
+velocity ranges (18 zones are thinned to 8, or 16 with the OSC2 option), and
+a kit is made from them. Choke groups become Pad Mode **Exclusive1 /
+Exclusive2**, so the closed hi-hat cuts off the open one. The WAVs are found
+next to the preset (its relative paths), or by name in the pack. Logic,
+Kontakt, Battery and Trigger presets are binary and not read.
+
+### Kits, hi-hats and dragging
+
+- Kits made by an import fill pads 1-10 first; triggers A-D and the pedal
+  are used only when the pads are full.
+- Hi-hats of the same set (open, closed, foot, half open) are put in Pad Mode
+  Exclusive1 (a second set in Exclusive2): on the MPS-10, the pad you strike
+  mutes the others in its group (manual p.21, Pad Mode). Pad clicks in the
+  editor do the same.
+- **VELOCITY page:** drag the three points of the curve. A point can't pass
+  its neighbours.
+- **LAYOUT page:** drag a block onto another block to swap them, or onto an
+  empty cell of a layer that is on to move it there (that layer gains a
+  round robin, the other loses one).
+
 ### Saving to a USB flash drive
 
 **File > Save to USB flash drive…** (also on UTILITY / DATA) writes the bank

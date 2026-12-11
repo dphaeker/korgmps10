@@ -44,6 +44,7 @@ from mps10_bank import Bank
 import mps10_import as MI
 import mps10_audio as A
 import mps10_usb as U
+import mps10_preset as PR
 
 try:
     import mps10_presets as P
@@ -638,10 +639,17 @@ class BatchImportDialog(_Dialog):
     """Import a folder tree of WAVs: one INST per instrument folder, then
     kits with the drums laid out like the preset kits."""
 
-    def __init__(self, app, root):
-        super().__init__(app, 'Import a folder of WAVs', 900, 640)
-        self.root_dir = root
-        base = os.path.basename(root.rstrip('/\\')) or 'IMPORT'
+    def __init__(self, app, root, preset=None):
+        self.preset = preset
+        if preset:
+            self.pads = PR.read_adg(preset)
+            title = 'Import a drum preset'
+            base = os.path.splitext(os.path.basename(preset))[0]
+        else:
+            title = 'Import a folder of WAVs'
+            base = os.path.basename(root.rstrip('/\\')) or 'IMPORT'
+        super().__init__(app, title, 900, 640)
+        self.root_dir = preset or root
         self.osc2 = tk.BooleanVar(value=True)
         self.cat = tk.StringVar(value=MI.short_name(base, 24))
         self.kits = tk.BooleanVar(value=True)
@@ -706,7 +714,10 @@ class BatchImportDialog(_Dialog):
     # ---- list ----------------------------------------------------------
     def rescan(self):
         old = {tuple(r['plan'].paths): r for r in self.rows}
-        self.plans = MI.scan_folder(self.root_dir, self.osc2.get())
+        if self.preset:
+            self.plans = PR.plans(self.pads, self.osc2.get())
+        else:
+            self.plans = MI.scan_folder(self.root_dir, self.osc2.get())
         for w in self.inner.winfo_children():
             w.destroy()
         self.rows = []
@@ -731,13 +742,21 @@ class BatchImportDialog(_Dialog):
             row['pad'] = tk.Label(f, text='', width=8, bg=LCD_BG, fg=LCD_CYAN,
                                   font=F_LCD_S, anchor='w')
             row['pad'].pack(side='left')
-            tk.Label(f, text=('loop, ' if p.loop else '') + p.summary(),
+            pp = getattr(p, 'preset_pad', None)
+            extra = ''
+            if pp is not None and pp.choke:
+                extra += 'choke %d, ' % pp.choke
+            if pp is not None and pp.missing:
+                extra += '%d WAVs missing, ' % pp.missing
+            tk.Label(f, text=('loop, ' if p.loop else '') + extra +
+                     p.summary(),
                      bg=LCD_BG, fg=LCD_DIM, font=F_LCD_S, anchor='w'
                      ).pack(side='left')
             self.rows.append(row)
         nfiles = sum(len(p.paths) for p in self.plans)
-        self.info.configure(text='%s\nFound %d instruments in %d WAV files.'
-                            % (self.root_dir, len(self.plans), nfiles))
+        what = 'pads' if self.preset else 'instruments'
+        self.info.configure(text='%s\nFound %d %s in %d WAV files.'
+                            % (self.root_dir, len(self.plans), what, nfiles))
         self.update_pads()
 
     def tick(self, on):
@@ -782,7 +801,7 @@ class BatchImportDialog(_Dialog):
             return
         self.ok_btn.enabled = False
         self.ok_btn.draw()
-        report, made, cache = [], [], {}
+        report, made, cache, made_plans = [], [], {}, []
         err = None
         try:
             icat = MI.ensure_category(bank, 'instcategory', self.cat.get())
@@ -793,12 +812,19 @@ class BatchImportDialog(_Dialog):
                 self.status.configure(text='Importing %d of %d: %s'
                                       % (n + 1, len(chosen), p.name))
                 self.update()
-                made.append((MI.apply_plan(bank, p, icat, scat, cache,
-                                           report), p.source))
+                ii = MI.apply_plan(bank, p, icat, scat, cache, report)
+                made.append((ii, p.source))
+                made_plans.append((ii, p))
             kits = []
             if self.kits.get() and made:
+                modes = pv = None
+                if self.preset:
+                    modes = PR.kit_modes(made_plans)
+                    pv = {ii: p.preset_pad.pad_values()
+                          for ii, p in made_plans}
                 kits = MI.make_kits(bank, made, self.kit_name.get() or
-                                    self.cat.get() or 'IMPORT')
+                                    self.cat.get() or 'IMPORT', modes=modes,
+                                    pad_values=pv)
         except (ValueError, OSError) as e:
             err = str(e)
             kits = []
@@ -1665,6 +1691,8 @@ class InstTopPage(InstBase):
                      action=app.new_inst_from_wavs, fmt=lambda: '1-16 files'),
                Param('Import a folder...', 'action',
                      action=app.import_folder, fmt=lambda: 'INSTs + kits'),
+               Param('Import a drum preset...', 'action',
+                     action=app.import_preset, fmt=lambda: '.adg'),
                Param('New empty INST...', 'action', action=app.new_instrument,
                      fmt=lambda: 'create')]
         self.plist = ParamList(body, app, ps, height=app.LCD_BODY_H,
@@ -1696,7 +1724,55 @@ class VelocityPage(InstBase):
         self.graph = tk.Canvas(row, width=200, height=200, bg=LCD_BG,
                                highlightthickness=0)
         self.graph.pack(side='left', padx=6, pady=6, anchor='n')
+        self.graph.bind('<ButtonPress-1>', self._grab)
+        self.graph.bind('<B1-Motion>', self._drag)
+        self.graph.bind('<ButtonRelease-1>', self._drop)
+        self._held = None
         self.draw_graph()
+
+    GX0, GY0, GW, GH = 22, 8, 170, 170
+
+    def _point_values(self):
+        buf = self.bank.buf['instrument']
+        o = F.record_offset('instrument', self.app.inst_idx) + self.osc_base()
+        return buf, o
+
+    def _grab(self, e):
+        """Pick the velocity point nearest the click (drag to move it)."""
+        buf, o = self._point_values()
+        if not buf[o + 4]:
+            return
+        best, dist = None, 1e9
+        for n in range(3):
+            x = self.GX0 + self.GW * (buf[o + 5 + n] - 1) / 126.0
+            y = self.GY0 + self.GH * (1 - buf[o + 8 + n] / 100.0)
+            d = (x - e.x) ** 2 + (y - e.y) ** 2
+            if d < dist:
+                best, dist = n, d
+        if dist <= 18 ** 2:
+            self._held = best
+            self.graph.configure(cursor='fleur')
+
+    def _drag(self, e):
+        if self._held is None:
+            return
+        buf, o = self._point_values()
+        n = self._held
+        vel = int(round(1 + 126 * (e.x - self.GX0) / float(self.GW)))
+        lvl = int(round(100 * (1 - (e.y - self.GY0) / float(self.GH))))
+        lo = buf[o + 5 + n - 1] if n > 0 else 1
+        hi = buf[o + 5 + n + 1] if n < 2 else 127
+        buf[o + 5 + n] = clamp(vel, lo, hi)
+        buf[o + 8 + n] = clamp(lvl, 0, 100)
+        self.bank.mark_dirty('instrument')
+        self.draw_graph()
+
+    def _drop(self, e):
+        if self._held is None:
+            return
+        self._held = None
+        self.graph.configure(cursor='')
+        self.app.after_param_change(None)
 
     def refresh(self):
         Page.refresh(self)
@@ -1712,7 +1788,7 @@ class VelocityPage(InstBase):
         v = [buf[o + 5], buf[o + 6], buf[o + 7]]
         lv = [buf[o + 8], buf[o + 9], buf[o + 10]]
         ca, cb = buf[o + 11], buf[o + 12]
-        x0, y0, w, h = 22, 8, 170, 170
+        x0, y0, w, h = self.GX0, self.GY0, self.GW, self.GH
         g.create_rectangle(x0, y0, x0 + w, y0 + h, outline=LCD_BOX)
         for q in (0.25, 0.5, 0.75):
             g.create_line(x0 + w * q, y0, x0 + w * q, y0 + h, fill='#1c1f26')
@@ -1744,6 +1820,8 @@ class VelocityPage(InstBase):
                                if n == 1 else col, outline='')
             g.create_text(x + 6, y - 8, text=str(n + 1), fill=LCD_FG,
                           font=F_LCD_S)
+        g.create_text(x0 + 4, y0 + h - 4, anchor='sw', text='drag the points',
+                      fill='#4a505c', font=(FONT, 8))
 
 
 class BlockLayoutPage(InstBase):
@@ -1788,7 +1866,10 @@ class BlockLayoutPage(InstBase):
         self.grid = tk.Canvas(row, width=196, height=220, bg=LCD_BG,
                               highlightthickness=0)
         self.grid.pack(side='left', padx=4, pady=4, anchor='n')
-        self.grid.bind('<Button-1>', self._click)
+        self.grid.bind('<ButtonPress-1>', self._press)
+        self.grid.bind('<B1-Motion>', self._motion)
+        self.grid.bind('<ButtonRelease-1>', self._release)
+        self._from = None
         self.draw_grid()
 
     def refresh(self):
@@ -1833,17 +1914,102 @@ class BlockLayoutPage(InstBase):
                                                                       'bold'))
         g.create_text(10, self.GY + 4 * self.CH, text='Velocity',
                       angle=90, fill=LCD_DIM, font=F_LCD_S)
+        g.create_text(self.GX, self.GY + 8 * self.CH + 10, anchor='w',
+                      text='drag a block to swap or move it', fill='#4a505c',
+                      font=(FONT, 8))
 
-    def _click(self, e):
+    def _cell(self, e):
         r = int((e.y - self.GY) // self.CH)
         c = int((e.x - self.GX) // self.CW)
-        if not (0 <= r < 8 and 0 <= c < 8):
+        if 0 <= r < 8 and 0 <= c < 8 and e.x >= self.GX and e.y >= self.GY:
+            return r, c
+        return None
+
+    def _click(self, e):
+        rc = self._cell(e)
+        if rc is None:
             return
+        r, c = rc
         cells = self.layout()[r]['cells']
         self.app.layer = r
         if c < len(cells):
             self.app.block = cells[c][2]
         self.app.render_lcd()
+
+    def _press(self, e):
+        rc = self._cell(e)
+        self._from = None
+        if rc is None:
+            return
+        cells = self.layout()[rc[0]]['cells']
+        if rc[1] < len(cells):
+            self._from = rc
+            self._letter = cells[rc[1]][1]
+
+    def _motion(self, e):
+        if self._from is None:
+            return
+        g = self.grid
+        g.delete('ghost')
+        g.create_rectangle(e.x - self.CW / 2, e.y - self.CH / 2,
+                           e.x + self.CW / 2, e.y + self.CH / 2,
+                           outline=LCD_CURSOR, width=2, tags='ghost')
+        g.create_text(e.x, e.y, text=self._letter, fill=LCD_CURSOR,
+                      font=(FONT, 8, 'bold'), tags='ghost')
+        g.configure(cursor='fleur')
+
+    def _release(self, e):
+        src, self._from = self._from, None
+        self.grid.delete('ghost')
+        self.grid.configure(cursor='')
+        dst = self._cell(e)
+        if src is None or dst is None or dst == src:
+            return self._click(e)
+        msg = self.move_block(src, dst)
+        if msg:
+            self.app.flash(msg)
+        self.app.after_param_change(None, rebuild=True)
+
+    def move_block(self, src, dst):
+        """Drag and drop on the grid. Onto another block: the two swap
+        (sample, level, tune, envelope ...). Onto an empty cell of a layer
+        that is on: the block moves there, so that layer gains a round robin
+        and the other loses one. Returns a message for the status bar."""
+        buf = self.bank.buf['instrument']
+        b = F.record_offset('instrument', self.app.inst_idx) + \
+            self.osc_base()
+        rows = self.layout()
+        seq = [[c[2] for c in row['cells']] for row in rows]
+        sr, sc = src
+        dr, dc = dst
+        sb = seq[sr][sc]
+        data = [bytes(buf[b + 84 + 16 * k:b + 100 + 16 * k]) for k in range(8)]
+        if dc < len(seq[dr]):                       # swap two blocks
+            db = seq[dr][dc]
+            buf[b + 84 + 16 * sb:b + 100 + 16 * sb] = data[db]
+            buf[b + 84 + 16 * db:b + 100 + 16 * db] = data[sb]
+            self.app.layer, self.app.block = dr, db
+            self.bank.mark_dirty('instrument')
+            return 'Swapped blocks %s and %s' % ('ABCDEFGH'[sb],
+                                                 'ABCDEFGH'[db])
+        if not rows[dr]['velocity_bottom']:
+            return 'Layer %d is off: set its Bottom Velocity first.' % (dr + 1)
+        if sr != dr and len(seq[sr]) < 2:
+            return ('Layer %d needs at least one block. Drop it on another '
+                    'block to swap them instead.' % (sr + 1))
+        seq[sr].pop(sc)
+        seq[dr].append(sb)
+        order = [k for row in seq for k in row]
+        order += [k for k in range(8) if k not in order]
+        for new, old in enumerate(order):
+            buf[b + 84 + 16 * new:b + 100 + 16 * new] = data[old]
+        for li in (sr, dr):
+            buf[b + 21 + 8 * li] = max(0, len(seq[li]) - 1)
+        self.app.layer = dr
+        self.app.block = order.index(sb)
+        self.bank.mark_dirty('instrument')
+        return 'Moved block to layer %d (now %d round robins)' % (
+            dr + 1, len(seq[dr]))
 
 
 class BlockEditPage(InstBase):
@@ -2239,6 +2405,8 @@ class App(tk.Tk):
                        command=self.new_inst_from_wavs)
         fm.add_command(label='Import WAV folder (INSTs + kits)...',
                        command=self.import_folder)
+        fm.add_command(label='Import drum preset (Ableton .adg)...',
+                       command=self.import_preset)
         fm.add_separator()
         fm.add_command(label='Classic list editor', command=self.open_classic)
         fm.add_separator()
@@ -2735,6 +2903,12 @@ class App(tk.Tk):
                    for v in vs)
         if mono:
             self.player.stop_pad(p)
+        mode = self.bank.buf['kit'][o + 9]
+        if mode in (1, 2):                 # Exclusive1/2: cut the others
+            ko = F.record_offset('kit', self.kit_idx) + 640
+            for q in range(15):
+                if q != p and self.bank.buf['kit'][ko + 16 * q + 9] == mode:
+                    self.player.stop_pad(q)
         vol = self.prefs['volume'] / 100.0
         for path, gain, loop, osc, blk in vs:
             self.player.play(path, gain * vol, pad=p, loop=loop)
@@ -2753,6 +2927,15 @@ class App(tk.Tk):
         if hasattr(self, 'stop_led'):
             self.unit.itemconfigure(
                 self.stop_led, fill=LED_RED if self.player.playing else LED_OFF)
+
+    def destroy(self):
+        if getattr(self, '_poll_job', None):
+            try:
+                self.after_cancel(self._poll_job)
+            except tk.TclError:
+                pass
+            self._poll_job = None
+        super().destroy()
 
     def _schedule_poll(self):
         if self._poll_job is None:
@@ -2891,6 +3074,32 @@ class App(tk.Tk):
         self.mode = 'inst'
         self.page_idx['inst'] = 0
         self.after_param_change(None, rebuild=True)
+
+    def import_preset(self, path=None):
+        """A drum preset (Ableton Drum Rack .adg) -> INSTs + kit."""
+        if self.bank is None or not self.bank.is_loaded('instrument'):
+            return None
+        if path is None:
+            path = filedialog.askopenfilename(
+                title='Choose a drum preset (Ableton Drum Rack .adg)',
+                filetypes=[('Ableton Drum Rack', '*.adg'),
+                           ('All files', '*.*')])
+        if not path:
+            return None
+        try:
+            pads = PR.read_adg(path)
+        except Exception as e:                 # bad XML / not gzip
+            messagebox.showerror('Import preset', 'Could not read %s:\n%s'
+                                 % (os.path.basename(path), e), parent=self)
+            return None
+        if not any(p.zones for p in pads):
+            missing = sum(p.missing for p in pads)
+            messagebox.showinfo('Import preset', 'No usable pads in this '
+                                'preset%s.' % (' (%d WAVs not found next to '
+                                               'it)' % missing if missing
+                                               else ''), parent=self)
+            return None
+        return BatchImportDialog(self, os.path.dirname(path), preset=path)
 
     def save_to_usb(self, drive=None):
         if self.bank is None:
