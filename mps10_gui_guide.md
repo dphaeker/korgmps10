@@ -136,6 +136,29 @@ PAD EDIT screen on p.21):
 | Esc | EXIT |
 | Ctrl-S (Cmd-S on a Mac) | WRITE |
 
+### Hearing pads, the menus and STOP ALL
+
+![Settings menu and STOP ALL](docs/sound_menu.png)
+
+Clicking a pad plays it. The editor works out what the MPS-10 would play at
+that velocity: the velocity layer, the next round robin, which OSC sounds
+(OSC1 / OSC2 velocity levels) and the INST, OSC, block and pad levels. The
+status bar shows which block and WAV played. It uses the computer's own
+player (`afplay` on macOS, `paplay` / `aplay` on Linux, `winsound` on
+Windows), so nothing needs installing. It is a preview: transpose, tune,
+envelopes, filters and effects are not applied, and preset INSTs can't be
+played because their sounds live inside the MPS-10.
+
+- **Repeat INSTs** (loops) keep playing; click the pad again to stop it.
+- **STOP ALL** (lower right, or Space) stops everything. Its LED is lit while
+  something plays.
+- **Settings** menu: turn pad sounds on or off, set the click velocity (a
+  fixed value, or from where you click: bottom of the pad soft, top loud),
+  use the pad's own Fixed Velocity when it has one, cycle round robins, and
+  the volume. These are remembered in `settings.json`.
+- **File** menu: open, write (Ctrl/Cmd-S), save copy, revert, backup, the
+  WAV imports and the classic editor.
+
 ### Building INSTs and kits from WAV files
 
 **New INST from WAVs…** (INST page, SAMPLE page) — pick 1-16 WAVs. A preview

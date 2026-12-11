@@ -401,6 +401,8 @@ def add_sample(bank, src, category=0x80, cache=None, report=None):
         dest = os.path.join(sdir, '%04d.WAV' % si)
         shutil.copyfile(src, dest)
         bank.new_wavs.append(dest)
+        if hasattr(bank, 'register_wav'):
+            bank.register_wav(dest)
         bpm = 0
         m = BPM_FILE.search(name)
         if m:

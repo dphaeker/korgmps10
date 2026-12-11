@@ -91,6 +91,10 @@ class Bank:
                           F.record_offset('sample', si) + 28, 'u32')
         c = self.wav_by_frames.get(end + 1)
         if c:
+            own = '%04d.WAV' % si            # WAV number == sample index
+            for name in c:
+                if name.upper() == own:
+                    return name
             return c[0]
         return self.wav_files[si] if si < len(self.wav_files) else ''
 
@@ -309,6 +313,23 @@ class Bank:
         F.create_instrument_record(self.buf['instrument'], idx, name.strip()[:24])
         self.mark_dirty('instrument')
         return idx
+
+    def register_wav(self, path):
+        """Add a WAV just copied into SAMPLE/ to the frame map."""
+        name = os.path.basename(path)
+        try:
+            w = wave.open(path)
+            fr = w.getnframes()
+            w.close()
+        except Exception:
+            return
+        lst = self.wav_by_frames.setdefault(fr, [])
+        if name not in lst:
+            lst.append(name)
+            lst.sort()
+        if name not in self.wav_files:
+            self.wav_files.append(name)
+            self.wav_files.sort()
 
     def wav_path_for_sample(self, si):
         """Absolute path of the WAV a user sample resolves to, or ''."""
