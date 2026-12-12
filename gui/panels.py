@@ -18,6 +18,7 @@ from .theme import (
     PAD_NAMES, PANEL_BG, RIGHT_CLICK, WARN)
 from .util import fx_name, wav_peaks
 from .widgets import (
+    Menu,
     AutoScrollbar, PanelButton, ParamList, _List, _Tabs, _wheel_scroll)
 
 
@@ -288,7 +289,7 @@ class LibraryPanel(tk.Frame):
             return self._multi_sample_menu(e)
         if kind == 'kit' and len(lb.curselection()) > 1:
             return self._multi_kit_menu(e)
-        m = tk.Menu(self, tearoff=0)
+        m = Menu(self, tearoff=0)
         word = {'kit': 'kit', 'inst': 'INST', 'sample': 'sample'}[kind]
         m.add_command(label='Go to this %s' % word,
                       command=lambda: self.picked(kind, open_it=True))
@@ -322,7 +323,7 @@ class LibraryPanel(tk.Frame):
         app = self.app
         app.focus_area = 'lib:kit'
         ks = self.lists['kit'].selected_all()
-        m = tk.Menu(self, tearoff=0)
+        m = Menu(self, tearoff=0)
         m.add_command(label='%d kits picked' % len(ks), state='disabled')
         m.add_separator()
         m.add_command(label='Copy %d kits' % len(ks), command=app.copy)
@@ -349,7 +350,7 @@ class LibraryPanel(tk.Frame):
         n = len(raws)
         nums = [F.SAMPLE_USER_BASE + r for r in raws]
         ok = 'normal' if app.inst_idx is not None else 'disabled'
-        m = tk.Menu(self, tearoff=0)
+        m = Menu(self, tearoff=0)
         m.add_command(label='%d samples picked' % n, state='disabled')
         m.add_separator()
         m.add_command(label='Put on the picked blocks (in order)', state=ok,

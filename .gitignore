@@ -14,3 +14,5 @@ _probe_*.py
 
 # macOS
 .DS_Store
+# Editor logs (one per run, newest 10 kept)
+output/

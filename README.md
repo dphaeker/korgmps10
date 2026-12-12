@@ -278,6 +278,15 @@ to your Korg MPS-10 export folder. The default bank, the `SAMPLE/` and
 `_mps10_backups/` folder names and the editor's View / Settings choices are
 kept there, so no personal paths are hard-coded. See `mps10_gui_guide.md` §1.
 
+## Logs
+
+Each run of the editor writes one log file to `output/` in the top folder
+(`output/mps10_YYYYMMDD-HHMMSS.log`, **gitignored**). It lists what you did:
+menu picks, opening / saving / importing, page and kit changes, every edit
+with the records it changed, undo / redo, sounds played, MIDI events and any
+error with its traceback. The newest 10 logs are kept and older ones are
+deleted when the editor starts. There is no size limit.
+
 ## License
 
 Open source under the **MIT License** — see [LICENSE](LICENSE).

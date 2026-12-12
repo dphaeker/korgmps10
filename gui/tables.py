@@ -15,7 +15,8 @@ from .theme import (
     PAD_LONG, PANEL_BG, RIGHT_CLICK)
 from .util import _num, fmt_pan, fmt_signed
 from .wave_editor import WaveEditor
-from .widgets import AutoScrollbar, Chooser, FlatButton, _style_tables
+from .widgets import (
+    AutoScrollbar, Chooser, FlatButton, Menu, _style_tables)
 
 
 class DataTable(tk.Frame):
@@ -205,14 +206,14 @@ class DataTable(tk.Frame):
         if not ids:
             return 'break'
         spec = self.spec
-        m = tk.Menu(self, tearoff=0)
+        m = Menu(self, tearoff=0)
         n = len(ids)
         word = '%d %s' % (n, spec.noun if n == 1 else spec.noun + 's')
         m.add_command(label='Open in the editor',
                       command=lambda: spec.open(ids))
         if spec.editable:
-            em = tk.Menu(m, tearoff=0)
-            dm = tk.Menu(m, tearoff=0)
+            em = Menu(m, tearoff=0)
+            dm = Menu(m, tearoff=0)
             for key in spec.editable:
                 em.add_command(label=spec.label(key) + '...',
                                command=lambda k=key: self.edit(k, ids))
@@ -226,7 +227,7 @@ class DataTable(tk.Frame):
             if item is None:
                 m.add_separator()
             elif isinstance(item[1], list):
-                sm = tk.Menu(m, tearoff=0)
+                sm = Menu(m, tearoff=0)
                 for lab, fn in item[1]:
                     sm.add_command(label=lab, command=fn)
                 m.add_cascade(label=item[0], menu=sm)

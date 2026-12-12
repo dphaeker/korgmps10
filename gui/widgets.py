@@ -8,6 +8,8 @@ import sys
 import tkinter as tk
 from tkinter import ttk
 
+import mps10_log as L
+
 from .theme import (
     BTN, BTN_TEXT, FONT, F_LCD, F_LCD_S, F_LCD_TITLE, F_PANEL, LCD_BG,
     LCD_BOX, LCD_CURSOR, LCD_CYAN, LCD_DIM, LCD_FG, LCD_TAB, LED_RED,
@@ -537,7 +539,7 @@ class ParamList(tk.Frame):
         self.select(k)
         p = self.params[k]
         app = self.app
-        m = tk.Menu(self, tearoff=0)
+        m = Menu(self, tearoff=0)
         if p.kind == 'action':
             m.add_command(label=p.label, command=p.action)
         else:
@@ -847,3 +849,37 @@ def _style_tables(root):
                  foreground=LCD_CYAN, font=F_LCD_S + ('bold',))
     st.map('Lcd.Treeview', background=[('selected', '#123d22')],
            foreground=[('selected', LCD_CURSOR)])
+
+
+class Menu(tk.Menu):
+    """tk.Menu whose command, check and radio entries write their label to
+    the run's log (mps10_log) when picked. Use it for every menu."""
+
+    @staticmethod
+    def _logged(kw):
+        label = kw.get('label', '?')
+        fn, var = kw.get('command'), kw.get('variable')
+
+        def run(*a):
+            val = ''
+            if var is not None and hasattr(var, 'get'):
+                try:
+                    val = ' = %s' % (var.get(),)
+                except tk.TclError:
+                    pass
+            L.log('Menu: %s%s', label, val)
+            return fn(*a) if fn is not None else None
+        kw['command'] = run
+        return kw
+
+    def add_command(self, cnf=None, **kw):
+        return super().add_command(cnf, **self._logged(kw))
+
+    def add_checkbutton(self, cnf=None, **kw):
+        return super().add_checkbutton(cnf, **self._logged(kw))
+
+    def add_radiobutton(self, cnf=None, **kw):
+        return super().add_radiobutton(cnf, **self._logged(kw))
+
+    def insert_command(self, index, cnf=None, **kw):
+        return super().insert_command(index, cnf, **self._logged(kw))
