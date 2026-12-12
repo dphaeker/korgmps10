@@ -2,11 +2,14 @@
 mps10_preset.py — read a drum-kit preset from another sampler so it can be
 turned into MPS-10 INSTs and a kit.
 
-Supported: Ableton Live Drum Rack presets (``.adg``). They are gzipped XML,
-so plain text: every pad (Drum Rack chain) gives its name, MIDI note, choke
-group, volume, pan, transpose and its sample zones with velocity ranges and
-the WAV paths (relative to the preset). Logic, Kontakt, Battery and Trigger
-presets are binary formats and are not read.
+Supported (``read_preset`` picks the reader by extension):
+
+* Ableton Live Drum Rack ``.adg`` (here): gzipped XML, so every pad gives its
+  name, MIDI note, choke group, volume, pan, transpose and its sample zones
+  with velocity ranges and the WAV paths (relative to the preset).
+* Logic Sampler ``.exs``, Logic Drum Machine Designer ``.patch`` bundles,
+  Kontakt ``.nki`` and Battery 4 ``.nbkt``: see mps10_preset_more.py.
+* Trigger 2 ``.tci`` is packed in a way that cannot be read; not supported.
 
 Choke groups map to the MPS-10's Pad Mode Exclusive1 / Exclusive2 (the
 device has two groups): striking a closed hat cuts off the open hat.
@@ -128,13 +131,63 @@ def read_adg(path, search_root=None):
     return pads
 
 
+def _more():
+    try:
+        import mps10_preset_more as M
+        return M
+    except ImportError:
+        return None
+
+
+def readers():
+    """{extension: reader(path, search_root=None)} for every format."""
+    out = {'.adg': read_adg}
+    M = _more()
+    if M is not None:
+        out.update(M.READERS)
+    return out
+
+
+def preset_path(path):
+    """A Logic .patch is a folder: a file picked inside one means the
+    bundle itself."""
+    p = os.path.abspath(path)
+    while p and os.path.dirname(p) != p:
+        if p.lower().endswith('.patch'):
+            return p
+        p = os.path.dirname(p)
+    return path
+
+
+def read_preset(path, search_root=None):
+    """[PresetPad] from any supported preset; ValueError for a format that
+    cannot be read."""
+    path = preset_path(path)
+    ext = os.path.splitext(path.rstrip('/\\'))[1].lower()
+    if ext == '.tci':
+        raise ValueError('Trigger 2 instruments (.tci) are packed in a way '
+                         'the editor cannot read.')
+    fn = readers().get(ext)
+    if fn is None:
+        raise ValueError('Not a drum preset the editor can read (%s). '
+                         'Supported: %s.' % (ext or 'no extension',
+                                             ', '.join(sorted(readers()))))
+    return fn(path, search_root)
+
+
 def find_presets(folder):
-    """Preset files this module can read, under *folder*."""
+    """Preset files (and .patch bundles) this module can read, under
+    *folder*."""
+    exts = tuple(readers())
     out = []
     for root, dirs, files in os.walk(folder):
-        dirs[:] = [d for d in dirs if not d.startswith('.')]
+        for d in sorted(dirs):
+            if d.lower().endswith('.patch') and '.patch' in exts:
+                out.append(os.path.join(root, d))
+        dirs[:] = [d for d in dirs if not d.startswith('.') and
+                   not d.lower().endswith('.patch')]
         for f in sorted(files):
-            if f.lower().endswith('.adg'):
+            if f.lower().endswith(exts):
                 out.append(os.path.join(root, f))
     return out
 

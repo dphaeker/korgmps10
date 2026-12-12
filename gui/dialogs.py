@@ -204,9 +204,9 @@ class BatchImportDialog(_Dialog):
     def __init__(self, app, root, preset=None):
         self.preset = preset
         if preset:
-            self.pads = PR.read_adg(preset)
+            self.pads = PR.read_preset(preset)
             title = 'Import a drum preset'
-            base = os.path.splitext(os.path.basename(preset))[0]
+            base = os.path.splitext(os.path.basename(preset.rstrip('/\\')))[0]
         else:
             title = 'Import a folder of WAVs'
             base = os.path.basename(root.rstrip('/\\')) or 'IMPORT'

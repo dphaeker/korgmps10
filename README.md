@@ -46,7 +46,9 @@ directly on the `.dat` files of an "All User Data" export
 - **Build from WAVs.** New INST from 1-16 WAVs (velocity layers and round
   robins detected from file names), import a whole drum library folder into
   INSTs and kits (pads 1-10 first, hi-hats choke each other), or import an
-  Ableton drum rack preset (.adg).
+  drum preset: Ableton drum rack (.adg), Logic Sampler (.exs), Logic Drum
+  Machine Designer (.patch), Kontakt (.nki) or Battery 4 (.nbkt). Trigger 2
+  (.tci) files cannot be read.
 - **Save to a USB flash drive** in the folder layout the MPS-10 expects.
 - **Undo and redo everything** (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z), including
   imports and deletes.
@@ -139,7 +141,9 @@ and a Mac or Windows computer. Set aside half an hour the first time.
    - **File > New INST from WAVs...** builds an instrument from your own
      WAV files. **File > Import WAV folder...** turns a whole folder of
      drums into instruments and kits. **File > Import drum preset...**
-     reads an Ableton drum rack (.adg) file.
+     reads an Ableton (.adg), Logic Sampler (.exs), Kontakt (.nki) or
+     Battery 4 (.nbkt) preset; **File > Import Logic Drum Machine Designer
+     .patch...** picks a .patch folder.
    - Right-click something in the left-hand lists to delete it.
 4. Press **WRITE** (or Ctrl+S / Cmd+S) to save. The editor makes a backup
    first every time.

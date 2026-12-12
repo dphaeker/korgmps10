@@ -342,21 +342,33 @@ class FileMixin(object):
         self.page_idx['inst'] = 0
         self.after_param_change(None, rebuild=True)
 
-    def import_preset(self, path=None):
-        """A drum preset (Ableton Drum Rack .adg) -> INSTs + kit."""
+    def import_preset(self, path=None, folder=False):
+        """A drum preset (Ableton .adg, Logic .exs / .patch, Kontakt .nki,
+        Battery .nbkt) -> INSTs + kit. *folder*: pick a Logic .patch
+        bundle as a folder (file dialogs may not show it as a file)."""
         self.label_next('Import drum preset')
         if self.bank is None or not self.bank.is_loaded('instrument'):
             return None
-        if path is None:
+        if path is None and folder:
+            path = filedialog.askdirectory(
+                title='Choose a Logic Drum Machine Designer .patch',
+                parent=self)
+        elif path is None:
             path = filedialog.askopenfilename(
-                title='Choose a drum preset (Ableton Drum Rack .adg)',
-                filetypes=[('Ableton Drum Rack', '*.adg'),
+                title='Choose a drum preset',
+                filetypes=[('Drum presets', '*.adg *.exs *.nki *.nbkt '
+                            '*.patch'),
+                           ('Ableton Drum Rack', '*.adg'),
+                           ('Logic Sampler', '*.exs'),
+                           ('Logic Drum Machine Designer', '*.patch'),
+                           ('Kontakt', '*.nki'), ('Battery 4', '*.nbkt'),
                            ('All files', '*.*')])
         if not path:
             return None
+        path = PR.preset_path(path)
         try:
-            pads = PR.read_adg(path)
-        except Exception as e:                 # bad XML / not gzip
+            pads = PR.read_preset(path)
+        except Exception as e:                 # unreadable / unsupported
             messagebox.showerror('Import preset', 'Could not read %s:\n%s'
                                  % (os.path.basename(path), e), parent=self)
             return None
@@ -367,7 +379,8 @@ class FileMixin(object):
                                                'it)' % missing if missing
                                                else ''), parent=self)
             return None
-        return BatchImportDialog(self, os.path.dirname(path), preset=path)
+        return BatchImportDialog(self, os.path.dirname(path.rstrip('/\\')),
+                                 preset=path)
 
     def save_to_usb(self, drive=None):
         if self.bank is None:
