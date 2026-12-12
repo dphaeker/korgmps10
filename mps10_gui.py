@@ -1225,6 +1225,11 @@ class ParamList(tk.Frame):
             w.bind('<Button-1>', lambda e, k=i: self.select(k))
             w.bind('<Double-Button-1>', lambda e, k=i: (self.select(k),
                                                         self.enter()))
+        if getattr(p, 'one_click', False):      # a switch: one click flips it
+            val.configure(cursor='hand2')
+            val.bind('<Button-1>', lambda e, k=i: (self.select(k),
+                                                   self.enter()))
+            val.bind('<Double-Button-1>', lambda e: 'break')
         for w in (fr, lab):
             self._bind_scroll(w)
         # wheel over the highlighted value changes it; elsewhere it scrolls
@@ -1555,8 +1560,14 @@ class PadEditPage(Page):
                           color=app.pad_led(p))
         padsel = Param('PAD#', 'enum', get=lambda: app.pad_idx,
                        set=app.select_pad_silent, opts=PAD_OPTS, rebuild=True)
+        on = bool(app.pad_inst_number(p))
+        onoff = Param('Pad On/Off (O key)', 'action',
+                      action=lambda: app.toggle_pad(p),
+                      fmt=lambda: 'ON' if on else 'OFF',
+                      color=None if on else WARN)
+        onoff.one_click = True
         return [
-            padsel, inst, kind_line,
+            padsel, inst, onoff, kind_line,
             self.fld('kit', k, base + 4, 'PAD Level', 'u8', lo=0, hi=100,
                      fmt=lambda v: '%03d' % v),
             self.fld('kit', k, base + 5, 'Pan', 's8', lo=-16, hi=16, fmt=fmt_pan),
@@ -1776,8 +1787,8 @@ class InstBase(Page):
         if self.ok():
             nm = F.read_name(self.bank.buf['instrument'], 'instrument',
                              self.app.inst_idx)
-            tk.Label(hdr, text='[%s]' % nm, bg=LCD_BG, fg=LCD_DIM,
-                     font=F_LCD_S).pack(side='left', padx=6)
+            tk.Label(hdr, text='[%s]' % nm, bg=LCD_BG, fg=LCD_CYAN,
+                     font=F_LCD_S + ('bold',)).pack(side='left', padx=6)
 
     def no_inst(self, body):
         app = self.app
@@ -1791,7 +1802,21 @@ class InstBase(Page):
         tk.Label(body, text=msg % PAD_LONG[app.pad_idx], bg=LCD_BG, fg=WARN,
                  font=F_LCD, justify='left', anchor='w').pack(fill='x', padx=8,
                                                               pady=(10, 6))
-        ps = [Param('Edit user INST', 'pick', get=lambda: app.inst_idx,
+        p = app.pad_idx
+        put = []
+        if kind == 'off':
+            put = [Param('Put INST on %s' % PAD_LONG[p], 'pick',
+                         get=lambda: None,
+                         set=lambda v: app.set_pad_inst(
+                             p, F.INST_USER_BASE + v),
+                         choices=app.user_inst_choices,
+                         fmt=lambda v: '(choose)', rebuild=True, width=24)]
+            tgt = app.pad_on_target(p)
+            if tgt:
+                put.append(Param('Turn %s on' % PAD_LONG[p], 'action',
+                                 action=lambda: app.toggle_pad(p),
+                                 fmt=lambda: app.bank.inst_label(tgt)))
+        ps = put + [Param('Edit user INST', 'pick', get=lambda: app.inst_idx,
                     set=app.set_inst, choices=app.user_inst_choices,
                     fmt=lambda v: '(choose)' if v is None else
                     F.read_name(app.bank.buf['instrument'], 'instrument', v),
@@ -2033,19 +2058,21 @@ class BlockLayoutPage(InstBase):
                     set=app.set_block, opts=blocks, rebuild=True),
               f('instrument', i, bb + 4, 'Level', 'u8', lo=0, hi=100),
               Param('SAMPLE', 'pick', get=sample.get, set=sample.set,
-                    choices=app.sample_choices, rebuild=True, width=13,
+                    choices=app.sample_choices, rebuild=True, width=14,
                     fmt=lambda v: app.bank.sample_label(v) or '---')]
         row = tk.Frame(body, bg=LCD_BG)
         row.pack(fill='both', expand=True)
         self.plist = ParamList(row, app, ps, label_w=12, value_w=8)
         self.plist.pack(side='left', fill='y', anchor='n')
-        self.grid = tk.Canvas(row, width=196, height=220, bg=LCD_BG,
+        self.grid = tk.Canvas(row, width=200, height=262, bg=LCD_BG,
                               highlightthickness=0)
         self.grid.pack(side='left', padx=4, pady=4, anchor='n')
         self.app._block_grids.append((self.grid, self))
         self.grid.bind('<ButtonPress-1>', self._press)
         self.grid.bind('<B1-Motion>', self._motion)
         self.grid.bind('<ButtonRelease-1>', self._release)
+        self.grid.bind('<Motion>', self._hover)
+        self.grid.bind('<Leave>', lambda e: self.hilite(None))
         self._from = None
         self.draw_grid()
 
@@ -2054,7 +2081,7 @@ class BlockLayoutPage(InstBase):
         if self.ok():
             self.draw_grid()
 
-    CW, CH, GX, GY = 20, 22, 30, 18
+    CW, CH, GX, GY = 20, 22, 38, 18
 
     def draw_grid(self):
         g, rows = self.grid, self.layout()
@@ -2089,11 +2116,95 @@ class BlockLayoutPage(InstBase):
                 g.create_text(x + self.CW / 2, y + self.CH / 2, text=letter,
                               fill='#000000' if sel else LCD_FG, font=(FONT, 8,
                                                                       'bold'))
-        g.create_text(10, self.GY + 4 * self.CH, text='Velocity',
+        g.create_text(7, self.GY + 4 * self.CH, text='Velocity',
                       angle=90, fill=LCD_DIM, font=F_LCD_S)
-        g.create_text(self.GX, self.GY + 8 * self.CH + 10, anchor='w',
-                      text='drag a block to swap or move it', fill='#4a505c',
-                      font=(FONT, 8))
+        g.create_text(self.GX - 34, self.GY + 8 * self.CH + 34, anchor='nw',
+                      text='drag onto a block to swap, or onto an empty '
+                      'square for a round robin',
+                      fill='#6a7080', font=(FONT, 8), width=196, tags='hint')
+        self.hilite(None)
+
+    # ---- hover / drag highlight ---------------------------------------
+    def block_at(self, rc, rows=None):
+        """(letter, block index, sample number) of the block at cell rc,
+        or None for an empty square."""
+        if rc is None:
+            return None
+        rows = rows or self.layout()
+        cells = rows[rc[0]]['cells']
+        if rc[1] < len(cells):
+            _c, letter, bidx, sn = cells[rc[1]]
+            return letter, bidx, sn
+        return None
+
+    def _sample_text(self, blk):
+        letter, _b, sn = blk
+        return 'Block %s: %s' % (letter, self.bank.sample_label(sn) or
+                                 '(no sample)')
+
+    def drop_plan(self, src, dst):
+        """What dropping the block at *src* on cell *dst* does:
+        (ok, cell that lights up, text)."""
+        rows = self.layout()
+        seq = [len(r['cells']) for r in rows]
+        sr, sc = src
+        dr, dc = dst
+        if dst == src:
+            return None
+        here = self.block_at(dst, rows)
+        if here is not None:
+            return True, dst, 'Swap block %s with %s' % (
+                self.block_at(src, rows)[0], here[0])
+        if not rows[dr]['velocity_bottom']:
+            return False, dst, 'Layer %d is off (set its Bottom Velocity)' % (
+                dr + 1)
+        n = seq[dr] + (0 if sr == dr else 1)
+        text = 'Move to layer %d as round robin %d' % (dr + 1, n)
+        if sr != dr and seq[sr] < 2:
+            text += ' (layer %d goes away)' % (sr + 1)
+        return True, (dr, n - 1), text
+
+    def sample_drop_plan(self, dst):
+        blk = self.block_at(dst)
+        if blk is None:
+            return False, dst, 'Drop the sample on a block (a lit square)'
+        return True, dst, 'Put the sample on block %s' % blk[0]
+
+    def hilite(self, plan):
+        """Light up one square: plan = (ok, (row, col), text), or None to
+        show the selected block's sample."""
+        g = self.grid
+        try:
+            g.delete('hot')
+        except tk.TclError:
+            return
+        if plan is None:
+            rows = self.layout()
+            sel = next(((r, c) for r in range(8)
+                        for c, cell in enumerate(rows[r]['cells'])
+                        if r == self.app.layer and cell[2] == self.app.block),
+                       None)
+            blk = self.block_at(sel, rows)
+            text = self._sample_text(blk) if blk else ''
+            ok, rc = True, None
+        else:
+            ok, rc, text = plan
+        col = LCD_CURSOR if ok else WARN
+        if rc is not None:
+            x = self.GX + rc[1] * self.CW
+            y = self.GY + rc[0] * self.CH
+            g.create_rectangle(x, y, x + self.CW, y + self.CH, outline=col,
+                               width=3, tags='hot')
+        g.create_text(self.GX - 34, self.GY + 8 * self.CH + 3, anchor='nw',
+                      text=text, fill=col if plan else LCD_FG,
+                      font=(FONT, 9, 'bold'), tags='hot', width=196)
+
+    def _hover(self, e):
+        if self._from is not None:
+            return
+        rc = self._cell(e)
+        blk = self.block_at(rc)
+        self.hilite((True, rc, self._sample_text(blk)) if blk else None)
 
     def _cell(self, e):
         r = int((e.y - self.GY) // self.CH)
@@ -2134,10 +2245,17 @@ class BlockLayoutPage(InstBase):
         g.create_text(e.x, e.y, text=self._letter, fill=LCD_CURSOR,
                       font=(FONT, 8, 'bold'), tags='ghost')
         g.configure(cursor='fleur')
+        dst = self._cell(e)
+        plan = self.drop_plan(self._from, dst) if dst else None
+        if plan:
+            self.hilite(plan)
+        else:
+            g.delete('hot')
 
     def _release(self, e):
         src, self._from = self._from, None
         self.grid.delete('ghost')
+        self.hilite(None)
         self.grid.configure(cursor='')
         dst = self._cell(e)
         if src is None or dst is None or dst == src:
@@ -2172,22 +2290,41 @@ class BlockLayoutPage(InstBase):
                                                  'ABCDEFGH'[db])
         if not rows[dr]['velocity_bottom']:
             return 'Layer %d is off: set its Bottom Velocity first.' % (dr + 1)
-        if sr != dr and len(seq[sr]) < 2:
-            return ('Layer %d needs at least one block. Drop it on another '
-                    'block to swap them instead.' % (sr + 1))
         seq[sr].pop(sc)
         seq[dr].append(sb)
+        gone = ''
+        if not seq[sr]:
+            # its only block left: the layer goes away and the layers below
+            # move up (the device keeps the layers that are on first, and
+            # the last one starts at velocity 1)
+            on = [li for li in range(8) if rows[li]['velocity_bottom']]
+            recs = [bytes(buf[b + 20 + 8 * li:b + 28 + 8 * li])
+                    for li in range(8)]
+            last = sr == on[-1]
+            del recs[sr]
+            recs.append(bytes(8))
+            for li in range(8):
+                buf[b + 20 + 8 * li:b + 28 + 8 * li] = recs[li]
+            del seq[sr]
+            seq.append([])
+            if dr > sr:
+                dr -= 1
+            if last:
+                buf[b + 20 + 8 * (len(on) - 2)] = 1
+            gone = ', layer %d removed' % (sr + 1)
+            sr = None
         order = [k for row in seq for k in row]
         order += [k for k in range(8) if k not in order]
         for new, old in enumerate(order):
             buf[b + 84 + 16 * new:b + 100 + 16 * new] = data[old]
         for li in (sr, dr):
-            buf[b + 21 + 8 * li] = max(0, len(seq[li]) - 1)
+            if li is not None:
+                buf[b + 21 + 8 * li] = max(0, len(seq[li]) - 1)
         self.app.layer = dr
         self.app.block = order.index(sb)
         self.bank.mark_dirty('instrument')
-        return 'Moved block to layer %d (now %d round robins)' % (
-            dr + 1, len(seq[dr]))
+        return 'Moved block to layer %d (now %d round robins%s)' % (
+            dr + 1, len(seq[dr]), gone)
 
 
 class BlockEditPage(InstBase):
@@ -2658,7 +2795,13 @@ class LibraryPanel(tk.Frame):
                       'sample': self.samples, 'file': self.filelist}
         for kind, l in self.lists.items():
             l.lb.bind('<<ListboxSelect>>', lambda e, k=kind: self.picked(k))
-            l.lb.bind('<Double-Button-1>', lambda e, k=kind: self.play(k))
+            if kind == 'sample':
+                # one click selects; double click opens the SAMPLE screen
+                l.lb.bind('<Double-Button-1>',
+                          lambda e: self.picked('sample', open_it=True))
+            else:
+                l.lb.bind('<Double-Button-1>',
+                          lambda e, k=kind: self.play(k))
             l.lb.bind('<ButtonPress-1>', self._press, add='+')
             l.lb.bind('<B1-Motion>', lambda e, k=kind: self._motion(e, k))
             l.lb.bind('<ButtonRelease-1>', self._release, add='+')
@@ -2682,7 +2825,8 @@ class LibraryPanel(tk.Frame):
         self.details.tag_configure('warn', foreground=WARN)
         PanelButton(btns, 'Play', lambda: self.play(), w=70, h=24, led=False,
                     font=(FONT, 9, 'bold')).pack(side='left')
-        tk.Label(btns, text='click = go to it · drag onto a pad or block',
+        tk.Label(btns, text='click = go to it (sample: play, double click = open)\n'
+                      'drag onto a pad or block', justify='left',
                  bg=PANEL_BG, fg='#4a505c', font=(FONT, 8)).pack(side='left',
                                                                 padx=6)
         self.fill()
@@ -2812,7 +2956,7 @@ class LibraryPanel(tk.Frame):
         self.fill()
 
     # ---- clicking goes to the item -----------------------------------
-    def picked(self, kind):
+    def picked(self, kind, open_it=False):
         raw = self.lists[kind].selected()
         if raw is None:
             return
@@ -2827,6 +2971,10 @@ class LibraryPanel(tk.Frame):
             app.mode = 'inst'
             app.page_idx['inst'] = 0
             app.render_lcd()
+        elif kind == 'sample' and not open_it:
+            app.sample_idx = raw                  # select and play
+            self.show_details('sample', raw)
+            self.play('sample')
         elif kind == 'sample':
             app.sample_idx = raw
             app.mode = 'sample'
@@ -2852,7 +3000,7 @@ class LibraryPanel(tk.Frame):
         m = tk.Menu(self, tearoff=0)
         word = {'kit': 'kit', 'inst': 'INST', 'sample': 'sample'}[kind]
         m.add_command(label='Go to this %s' % word,
-                      command=lambda: self.picked(kind))
+                      command=lambda: self.picked(kind, open_it=True))
         if kind != 'kit':
             m.add_command(label='Play', command=lambda: (
                 setattr(self, 'last', (kind, raw)), self.play(kind)))
@@ -3061,12 +3209,14 @@ class LibraryPanel(tk.Frame):
                      fg=LCD_CURSOR, font=F_LCD_S, padx=6, pady=2).pack()
             d['win'] = w
         d['win'].geometry('+%d+%d' % (e.x_root + 12, e.y_root + 8))
+        self.app.hilite_blocks(d['kind'], e.x_root, e.y_root)
 
     def _release(self, e):
         d, self._drag = self._drag, None
         if not d or d['win'] is None:
             return
         d['win'].destroy()
+        self.app.hilite_blocks(None, 0, 0)
         self.app.drop_item(d['kind'], d['raw'], e.x_root, e.y_root)
 
 
@@ -3202,6 +3352,7 @@ class App(tk.Tk):
         self.osc, self.layer, self.block = 0, 0, 0
         self.sample_idx = None
         self.pad_clip = None
+        self._pad_last = {}         # (kit, pad) -> INST it had before OFF
         self.page = None
         self._flash_job = None
         self.status_var = tk.StringVar(value='')
@@ -3611,6 +3762,22 @@ class App(tk.Tk):
             self._usage = UG.Usage(self.bank)
         return self._usage
 
+    def hilite_blocks(self, kind, x, y):
+        """While a sample is dragged from the library, light up the LAYOUT
+        square under the pointer (kind None = drag ended)."""
+        w = self.winfo_containing(x, y) if kind else None
+        for grid, page in self._block_grids:
+            try:
+                if w is grid and kind in ('sample', 'file'):
+                    ev = type('E', (), {'x': x - grid.winfo_rootx(),
+                                        'y': y - grid.winfo_rooty()})
+                    rc = page._cell(ev)
+                    page.hilite(page.sample_drop_plan(rc) if rc else None)
+                else:
+                    page.hilite(None)
+            except tk.TclError:
+                continue
+
     def drop_item(self, kind, raw, x, y):
         """Something dragged from the library was dropped at screen x, y:
         onto a pad (assign / make an INST) or a LAYOUT block (use the
@@ -3733,6 +3900,8 @@ class App(tk.Tk):
                        lambda e, p=p: self.click_pad(p, e))
             c.tag_bind(tag, '<Double-Button-1>',
                        lambda e, p=p: self.pad_to_inst(p))
+            for seq in RIGHT_CLICK:
+                c.tag_bind(tag, seq, lambda e, p=p: self.pad_menu(p, e))
         if not compact:
             c.create_text(18, self.rects[10][1] - 8, anchor='w',
                           text='EXTERNAL INPUTS', fill='#6a6a72',
@@ -3943,6 +4112,8 @@ class App(tk.Tk):
         self.bind('<Next>', guard(lambda e: self.step_record(1)))
         self.bind('<Control-s>', lambda e: self.save())
         self.bind('<space>', guard(lambda e: self.stop_all()))
+        self.bind('<o>', guard(lambda e: self.toggle_pad()))
+        self.bind('<O>', guard(lambda e: self.toggle_pad()))
         self.bind('<Command-s>', lambda e: self.save())
 
     # ---- bank ------------------------------------------------------------
@@ -4357,6 +4528,105 @@ class App(tk.Tk):
                     F.INST_USER_BASE + self.inst_idx)
         self.bank.mark_dirty('kit')
         self.after_param_change(None, rebuild=True)
+
+    # ---- pad on / off ----------------------------------------------------
+    def set_pad_inst(self, p, num, label=None):
+        """Point pad *p* of the current kit at INST number *num* (0 = OFF)."""
+        if self.bank is None or not self.bank.is_loaded('kit'):
+            return
+        cur = self.pad_inst_number(p)
+        self.pad_idx = p
+        if num == cur:
+            self.select_pad_follow(p)
+            self.render_lcd()
+            return
+        if num == 0 and cur:
+            self._pad_last[(self.kit_idx, p)] = cur
+        self.label_next(label or ('Turn %s off' % PAD_LONG[p] if num == 0
+                                  else 'Set INST on %s' % PAD_LONG[p]))
+        o = F.record_offset('kit', self.kit_idx) + 640 + 16 * p
+        F.set_field(self.bank.buf['kit'], o, 'u16', num)
+        self.bank.mark_dirty('kit')
+        self._follow_pad()
+        self.flash('%s is OFF' % PAD_LONG[p] if num == 0 else '%s now plays %s'
+                   % (PAD_LONG[p], self.bank.inst_label(num)))
+        self.after_param_change(None, rebuild=True)
+
+    def _inst_ok(self, num):
+        kind = Bank.inst_kind(num)
+        if kind == 'user':
+            return F.is_valid(self.bank.buf['instrument'], 'instrument',
+                              num - F.INST_USER_BASE)
+        return kind != 'off'
+
+    def pad_on_target(self, p):
+        """INST an OFF pad gets when turned on: what it had before it was
+        turned off, else the INST being edited; None = ask."""
+        num = self._pad_last.get((self.kit_idx, p))
+        if num and self._inst_ok(num):
+            return num
+        if self.inst_idx is not None and self.bank.is_loaded('instrument') \
+                and self._inst_ok(F.INST_USER_BASE + self.inst_idx):
+            return F.INST_USER_BASE + self.inst_idx
+        return None
+
+    def toggle_pad(self, p=None):
+        """Turn a pad OFF, or back on with the INST it had (or the INST
+        being edited). With nothing to turn on to, ask for an INST."""
+        if self.bank is None or not self.bank.is_loaded('kit'):
+            return
+        p = self.pad_idx if p is None else p
+        if self.pad_inst_number(p):
+            return self.set_pad_inst(p, 0)
+        num = self.pad_on_target(p)
+        if num is None:
+            return self.choose_pad_inst(p)
+        self.set_pad_inst(p, num, 'Turn %s on' % PAD_LONG[p])
+
+    def choose_pad_inst(self, p=None):
+        if self.bank is None or not self.bank.is_loaded('kit'):
+            return
+        p = self.pad_idx if p is None else p
+        Chooser(self, 'INST for %s' % PAD_LONG[p], self.inst_choices(),
+                self.pad_inst_number(p), lambda v: self.set_pad_inst(p, v))
+
+    def pad_menu(self, p, e):
+        if self.bank is None or not self.bank.is_loaded('kit'):
+            return 'break'
+        self.select_pad_follow(p)
+        self.render_lcd()
+        num = self.pad_inst_number(p)
+        m = tk.Menu(self, tearoff=0)
+        if num:
+            m.add_command(label='Turn %s OFF' % PAD_LONG[p],
+                          command=lambda: self.set_pad_inst(p, 0))
+        else:
+            on = self.pad_on_target(p)
+            m.add_command(label='Turn %s ON (%s)' % (
+                PAD_LONG[p], self.bank.inst_label(on)) if on else
+                'Turn %s ON...' % PAD_LONG[p],
+                command=lambda: self.toggle_pad(p))
+        m.add_command(label='Choose INST for %s...' % PAD_LONG[p],
+                      command=lambda: self.choose_pad_inst(p))
+        m.add_separator()
+        m.add_command(label='Edit pad', command=lambda: self.edit_pad(p))
+        if Bank.inst_kind(num) == 'user':
+            m.add_command(label='Edit its INST',
+                          command=lambda: self.pad_to_inst(p))
+        self._pad_ctx = m
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+        return 'break'
+
+    def edit_pad(self, p):
+        self.pad_idx = p
+        self._follow_pad()
+        self.mode = 'kit'
+        self.page_idx['kit'] = 2                          # PAD EDIT
+        self.redraw_pads()
+        self.render_lcd()
 
     # ---- choices -----------------------------------------------------------
     def user_inst_choices(self):

@@ -116,9 +116,15 @@ class TestLibrary(GuiCase):
         si = lib.samples.items[0][0]
         lib.samples.lb.selection_clear(0, 'end')
         lib.samples.lb.selection_set(0)
-        lib.picked('sample')
-        self.assertEqual((app.mode, app.sample_idx), ('sample', si))
+        played = []
+        app.player = mock.Mock(available=True, playing=[],
+                               play=lambda path, *a, **k: played.append(path))
+        lib.picked('sample')                 # one click: select and play
+        self.assertEqual((app.mode, app.sample_idx), ('inst', si))
+        self.assertEqual(played, [app.bank.wav_path_for_sample(si)])
         self.assertIn('Used by', lib.details.get('1.0', 'end'))
+        lib.picked('sample', open_it=True)   # double click: SAMPLE screen
+        self.assertEqual((app.mode, app.sample_idx), ('sample', si))
         # clicking a pad selects its INST in the list
         app.set_mode('kit')
         app.click_pad(0)
