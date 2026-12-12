@@ -1225,6 +1225,11 @@ class ParamList(tk.Frame):
             w.bind('<Button-1>', lambda e, k=i: self.select(k))
             w.bind('<Double-Button-1>', lambda e, k=i: (self.select(k),
                                                         self.enter()))
+        if getattr(p, 'one_click', False):      # a switch: one click flips it
+            val.configure(cursor='hand2')
+            val.bind('<Button-1>', lambda e, k=i: (self.select(k),
+                                                   self.enter()))
+            val.bind('<Double-Button-1>', lambda e: 'break')
         for w in (fr, lab):
             self._bind_scroll(w)
         # wheel over the highlighted value changes it; elsewhere it scrolls
@@ -1555,8 +1560,14 @@ class PadEditPage(Page):
                           color=app.pad_led(p))
         padsel = Param('PAD#', 'enum', get=lambda: app.pad_idx,
                        set=app.select_pad_silent, opts=PAD_OPTS, rebuild=True)
+        on = bool(app.pad_inst_number(p))
+        onoff = Param('Pad On/Off (O key)', 'action',
+                      action=lambda: app.toggle_pad(p),
+                      fmt=lambda: 'ON' if on else 'OFF',
+                      color=None if on else WARN)
+        onoff.one_click = True
         return [
-            padsel, inst, kind_line,
+            padsel, inst, onoff, kind_line,
             self.fld('kit', k, base + 4, 'PAD Level', 'u8', lo=0, hi=100,
                      fmt=lambda v: '%03d' % v),
             self.fld('kit', k, base + 5, 'Pan', 's8', lo=-16, hi=16, fmt=fmt_pan),
@@ -1791,7 +1802,21 @@ class InstBase(Page):
         tk.Label(body, text=msg % PAD_LONG[app.pad_idx], bg=LCD_BG, fg=WARN,
                  font=F_LCD, justify='left', anchor='w').pack(fill='x', padx=8,
                                                               pady=(10, 6))
-        ps = [Param('Edit user INST', 'pick', get=lambda: app.inst_idx,
+        p = app.pad_idx
+        put = []
+        if kind == 'off':
+            put = [Param('Put INST on %s' % PAD_LONG[p], 'pick',
+                         get=lambda: None,
+                         set=lambda v: app.set_pad_inst(
+                             p, F.INST_USER_BASE + v),
+                         choices=app.user_inst_choices,
+                         fmt=lambda v: '(choose)', rebuild=True, width=24)]
+            tgt = app.pad_on_target(p)
+            if tgt:
+                put.append(Param('Turn %s on' % PAD_LONG[p], 'action',
+                                 action=lambda: app.toggle_pad(p),
+                                 fmt=lambda: app.bank.inst_label(tgt)))
+        ps = put + [Param('Edit user INST', 'pick', get=lambda: app.inst_idx,
                     set=app.set_inst, choices=app.user_inst_choices,
                     fmt=lambda v: '(choose)' if v is None else
                     F.read_name(app.bank.buf['instrument'], 'instrument', v),
@@ -2658,7 +2683,13 @@ class LibraryPanel(tk.Frame):
                       'sample': self.samples, 'file': self.filelist}
         for kind, l in self.lists.items():
             l.lb.bind('<<ListboxSelect>>', lambda e, k=kind: self.picked(k))
-            l.lb.bind('<Double-Button-1>', lambda e, k=kind: self.play(k))
+            if kind == 'sample':
+                # one click selects; double click opens the SAMPLE screen
+                l.lb.bind('<Double-Button-1>',
+                          lambda e: self.picked('sample', open_it=True))
+            else:
+                l.lb.bind('<Double-Button-1>',
+                          lambda e, k=kind: self.play(k))
             l.lb.bind('<ButtonPress-1>', self._press, add='+')
             l.lb.bind('<B1-Motion>', lambda e, k=kind: self._motion(e, k))
             l.lb.bind('<ButtonRelease-1>', self._release, add='+')
@@ -2682,7 +2713,8 @@ class LibraryPanel(tk.Frame):
         self.details.tag_configure('warn', foreground=WARN)
         PanelButton(btns, 'Play', lambda: self.play(), w=70, h=24, led=False,
                     font=(FONT, 9, 'bold')).pack(side='left')
-        tk.Label(btns, text='click = go to it · drag onto a pad or block',
+        tk.Label(btns, text='click = go to it (sample: double click)\n'
+                      'drag onto a pad or block', justify='left',
                  bg=PANEL_BG, fg='#4a505c', font=(FONT, 8)).pack(side='left',
                                                                 padx=6)
         self.fill()
@@ -2812,7 +2844,7 @@ class LibraryPanel(tk.Frame):
         self.fill()
 
     # ---- clicking goes to the item -----------------------------------
-    def picked(self, kind):
+    def picked(self, kind, open_it=False):
         raw = self.lists[kind].selected()
         if raw is None:
             return
@@ -2827,6 +2859,9 @@ class LibraryPanel(tk.Frame):
             app.mode = 'inst'
             app.page_idx['inst'] = 0
             app.render_lcd()
+        elif kind == 'sample' and not open_it:
+            app.sample_idx = raw                  # select only
+            self.show_details('sample', raw)
         elif kind == 'sample':
             app.sample_idx = raw
             app.mode = 'sample'
@@ -2852,7 +2887,7 @@ class LibraryPanel(tk.Frame):
         m = tk.Menu(self, tearoff=0)
         word = {'kit': 'kit', 'inst': 'INST', 'sample': 'sample'}[kind]
         m.add_command(label='Go to this %s' % word,
-                      command=lambda: self.picked(kind))
+                      command=lambda: self.picked(kind, open_it=True))
         if kind != 'kit':
             m.add_command(label='Play', command=lambda: (
                 setattr(self, 'last', (kind, raw)), self.play(kind)))
@@ -3202,6 +3237,7 @@ class App(tk.Tk):
         self.osc, self.layer, self.block = 0, 0, 0
         self.sample_idx = None
         self.pad_clip = None
+        self._pad_last = {}         # (kit, pad) -> INST it had before OFF
         self.page = None
         self._flash_job = None
         self.status_var = tk.StringVar(value='')
@@ -3733,6 +3769,8 @@ class App(tk.Tk):
                        lambda e, p=p: self.click_pad(p, e))
             c.tag_bind(tag, '<Double-Button-1>',
                        lambda e, p=p: self.pad_to_inst(p))
+            for seq in RIGHT_CLICK:
+                c.tag_bind(tag, seq, lambda e, p=p: self.pad_menu(p, e))
         if not compact:
             c.create_text(18, self.rects[10][1] - 8, anchor='w',
                           text='EXTERNAL INPUTS', fill='#6a6a72',
@@ -3943,6 +3981,8 @@ class App(tk.Tk):
         self.bind('<Next>', guard(lambda e: self.step_record(1)))
         self.bind('<Control-s>', lambda e: self.save())
         self.bind('<space>', guard(lambda e: self.stop_all()))
+        self.bind('<o>', guard(lambda e: self.toggle_pad()))
+        self.bind('<O>', guard(lambda e: self.toggle_pad()))
         self.bind('<Command-s>', lambda e: self.save())
 
     # ---- bank ------------------------------------------------------------
@@ -4357,6 +4397,105 @@ class App(tk.Tk):
                     F.INST_USER_BASE + self.inst_idx)
         self.bank.mark_dirty('kit')
         self.after_param_change(None, rebuild=True)
+
+    # ---- pad on / off ----------------------------------------------------
+    def set_pad_inst(self, p, num, label=None):
+        """Point pad *p* of the current kit at INST number *num* (0 = OFF)."""
+        if self.bank is None or not self.bank.is_loaded('kit'):
+            return
+        cur = self.pad_inst_number(p)
+        self.pad_idx = p
+        if num == cur:
+            self.select_pad_follow(p)
+            self.render_lcd()
+            return
+        if num == 0 and cur:
+            self._pad_last[(self.kit_idx, p)] = cur
+        self.label_next(label or ('Turn %s off' % PAD_LONG[p] if num == 0
+                                  else 'Set INST on %s' % PAD_LONG[p]))
+        o = F.record_offset('kit', self.kit_idx) + 640 + 16 * p
+        F.set_field(self.bank.buf['kit'], o, 'u16', num)
+        self.bank.mark_dirty('kit')
+        self._follow_pad()
+        self.flash('%s is OFF' % PAD_LONG[p] if num == 0 else '%s now plays %s'
+                   % (PAD_LONG[p], self.bank.inst_label(num)))
+        self.after_param_change(None, rebuild=True)
+
+    def _inst_ok(self, num):
+        kind = Bank.inst_kind(num)
+        if kind == 'user':
+            return F.is_valid(self.bank.buf['instrument'], 'instrument',
+                              num - F.INST_USER_BASE)
+        return kind != 'off'
+
+    def pad_on_target(self, p):
+        """INST an OFF pad gets when turned on: what it had before it was
+        turned off, else the INST being edited; None = ask."""
+        num = self._pad_last.get((self.kit_idx, p))
+        if num and self._inst_ok(num):
+            return num
+        if self.inst_idx is not None and self.bank.is_loaded('instrument') \
+                and self._inst_ok(F.INST_USER_BASE + self.inst_idx):
+            return F.INST_USER_BASE + self.inst_idx
+        return None
+
+    def toggle_pad(self, p=None):
+        """Turn a pad OFF, or back on with the INST it had (or the INST
+        being edited). With nothing to turn on to, ask for an INST."""
+        if self.bank is None or not self.bank.is_loaded('kit'):
+            return
+        p = self.pad_idx if p is None else p
+        if self.pad_inst_number(p):
+            return self.set_pad_inst(p, 0)
+        num = self.pad_on_target(p)
+        if num is None:
+            return self.choose_pad_inst(p)
+        self.set_pad_inst(p, num, 'Turn %s on' % PAD_LONG[p])
+
+    def choose_pad_inst(self, p=None):
+        if self.bank is None or not self.bank.is_loaded('kit'):
+            return
+        p = self.pad_idx if p is None else p
+        Chooser(self, 'INST for %s' % PAD_LONG[p], self.inst_choices(),
+                self.pad_inst_number(p), lambda v: self.set_pad_inst(p, v))
+
+    def pad_menu(self, p, e):
+        if self.bank is None or not self.bank.is_loaded('kit'):
+            return 'break'
+        self.select_pad_follow(p)
+        self.render_lcd()
+        num = self.pad_inst_number(p)
+        m = tk.Menu(self, tearoff=0)
+        if num:
+            m.add_command(label='Turn %s OFF' % PAD_LONG[p],
+                          command=lambda: self.set_pad_inst(p, 0))
+        else:
+            on = self.pad_on_target(p)
+            m.add_command(label='Turn %s ON (%s)' % (
+                PAD_LONG[p], self.bank.inst_label(on)) if on else
+                'Turn %s ON...' % PAD_LONG[p],
+                command=lambda: self.toggle_pad(p))
+        m.add_command(label='Choose INST for %s...' % PAD_LONG[p],
+                      command=lambda: self.choose_pad_inst(p))
+        m.add_separator()
+        m.add_command(label='Edit pad', command=lambda: self.edit_pad(p))
+        if Bank.inst_kind(num) == 'user':
+            m.add_command(label='Edit its INST',
+                          command=lambda: self.pad_to_inst(p))
+        self._pad_ctx = m
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+        return 'break'
+
+    def edit_pad(self, p):
+        self.pad_idx = p
+        self._follow_pad()
+        self.mode = 'kit'
+        self.page_idx['kit'] = 2                          # PAD EDIT
+        self.redraw_pads()
+        self.render_lcd()
 
     # ---- choices -----------------------------------------------------------
     def user_inst_choices(self):

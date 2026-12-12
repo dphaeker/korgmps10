@@ -139,6 +139,8 @@ PAD EDIT screen on p.21):
 |---|---|
 | click a pad | select it (in KIT mode it opens PAD EDIT for that pad) |
 | double-click a pad | edit the INST that pad plays (INST mode) |
+| right-click a pad (Ctrl-click on a Mac) | turn it ON / OFF, choose its INST, edit the pad or its INST |
+| `O` | turn the selected pad ON / OFF |
 | click a parameter | move the green cursor to it |
 | double-click it / Enter / click VALUE | edit it: pick from a searchable list, toggle, or type a value |
 | VALUE knob, `+` / `-`, wheel over the highlighted value | change it (Shift = bigger steps) |
@@ -227,7 +229,8 @@ played because their sounds live inside the MPS-10.
 
 **Library (left).** The BROWSE tab shows kits, INSTs and samples, each in
 its own list. Click one to go to it: a kit opens on the KIT page, an INST on
-the INST page, a sample on SAMPLE EDIT. Whatever the editor shows is selected
+the INST page. A sample is only selected by a click (its details show
+below); double-click it to open SAMPLE EDIT. Whatever the editor shows is selected
 in the lists (clicking a pad selects its INST and that INST's sample). The
 current kit's INSTs and samples are listed first, marked ●. Below the lists,
 the details say where the item is used: which INST blocks play a sample and
@@ -257,6 +260,21 @@ the pointer is over something that can scroll, and fade out again after a
 moment.
 
 **View** menu: show or hide either panel (remembered).
+
+### Turning pads on and off
+
+A pad is OFF when it plays no INST. To turn one on or off:
+
+- right-click it (Ctrl-click on a Mac) and pick **Turn PAD n ON / OFF** or
+  **Choose INST for PAD n...**;
+- or select it and press `O`;
+- or click the **Pad On/Off** switch on PAD EDIT (it is in the inspector
+  too).
+
+Turning a pad back ON gives it the INST it had before it was turned off. If
+it never had one, it gets the INST you are editing, and if there is none
+the editor asks which INST to use. In INST mode, an OFF pad's page also
+offers **Put INST on PAD n**. Every change can be undone.
 
 ### Two layouts
 
