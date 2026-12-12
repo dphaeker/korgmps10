@@ -1902,14 +1902,31 @@ class InstBase(Page):
         return F.OSC1_BASE if self.app.osc == 0 else F.OSC2_BASE
 
     def header_extra(self, hdr):
+        app = self.app
+        osc2_on = self.ok() and bool(self.bank.buf['instrument'][
+            F.record_offset('instrument', app.inst_idx) + 27])
+        if self.ok():
+            # one click turns OSC2 on / off (like a pad's ON / OFF)
+            sw = tk.Label(hdr, text=' OSC2 %s ' % ('ON' if osc2_on else 'OFF'),
+                          font=F_LCD_S + ('bold',),
+                          bg='#123d22' if osc2_on else '#3a1616',
+                          fg=LCD_CURSOR if osc2_on else WARN, cursor='hand2')
+            sw.pack(side='right', padx=(2, 6))
+            sw.bind('<Button-1>', lambda e: app.toggle_osc2())
+            self.osc2_switch = sw
         for i, (name, col) in reversed(list(enumerate(
                 (('OSC1', LCD_ORANGE), ('OSC2', LCD_PURPLE))))):
-            on = (self.app.osc == i)
-            lab = tk.Label(hdr, text=' %s ' % name, font=F_LCD_S + ('bold',),
+            on = (app.osc == i)
+            text = ' %s ' % name if i == 0 or osc2_on or not self.ok() \
+                else ' OSC2 (off) '
+            lab = tk.Label(hdr, text=text, font=F_LCD_S + ('bold',),
                            bg=col if on else LCD_TAB,
                            fg='#000000' if on else LCD_DIM, cursor='hand2')
             lab.pack(side='right', padx=2)
-            lab.bind('<Button-1>', lambda e, i=i: self.app.set_osc(i))
+            lab.bind('<Button-1>', lambda e, i=i: app.set_osc(i))
+            if i == 1 and self.ok():
+                for seq in RIGHT_CLICK:
+                    lab.bind(seq, lambda e: app.osc2_menu(e))
         if self.ok():
             nm = F.read_name(self.bank.buf['instrument'], 'instrument',
                              self.app.inst_idx)
@@ -4941,12 +4958,18 @@ class ConnectedWindow(tk.Toplevel):
         ins, outs = MIDI.list_ports(self.mido)
         self.cb_out['values'], self.cb_in['values'] = outs, ins
         saved = S.get('midi') or {}
+        mps = lambda n: 'MPS' in n.upper()
+        self.found = any(mps(n) for n in outs)
         for var, names, key in ((self.v_out, outs, 'out'),
                                 (self.v_in, ins, 'inp')):
-            if var.get() in names:
-                continue
-            want = saved.get(key)
-            var.set(want if want in names else (names[0] if names else ''))
+            cur, want = var.get(), saved.get(key)
+            if self.found:       # an MPS-10 port beats any other choice
+                pick = next((n for n in (cur, want) if n in names and
+                             mps(n)), next(n for n in names if mps(n)) if
+                            any(mps(n) for n in names) else '')
+            else:                # never guess another device
+                pick = cur if cur in names else ''
+            var.set(pick)
         self.refresh()
 
     def toggle(self):
@@ -4963,17 +4986,32 @@ class ConnectedWindow(tk.Toplevel):
 
     def refresh(self):
         app = self.app
-        if app.midi is not None:
-            info = app.midi_info
-            txt = '● Connected to %s' % info.get('port', 'the MPS-10')
+        info = app.midi_info
+        state = info.get('state') if app.midi is not None else None
+        if state == 'ok':
+            txt = '● Connected to the MPS-10 on %s' % info.get('port')
             if info.get('system'):
                 txt += '  (system %s, global channel %d)' % (
                     info['system'], info.get('channel', 0) + 1)
             self.status.configure(text=txt, fg=LCD_CURSOR)
-            self.btn.configure(text='Disconnect')
+        elif state == 'waiting':
+            self.status.configure(text='◌ Waiting for the MPS-10 to answer '
+                                  'on %s...' % info.get('port'), fg=LCD_DIM)
+        elif state == 'noanswer':
+            self.status.configure(text='○ No answer on %s. Pick the MPS-10 '
+                                  'port (or switch it on) and connect again.'
+                                  % info.get('port'), fg=WARN)
+        elif getattr(app, '_midi_lost', None):
+            self.status.configure(text='○ MPS-10 unplugged. It reconnects '
+                                  'when it comes back.', fg=WARN)
+        elif not getattr(self, 'found', True):
+            self.status.configure(text='○ MPS-10 not found. Plug it in with '
+                                  'USB, switch it on, press Refresh.',
+                                  fg=WARN)
         else:
             self.status.configure(text='○ Not connected', fg=LCD_DIM)
-            self.btn.configure(text='Connect')
+        self.btn.configure(text='Disconnect' if app.midi is not None
+                           else 'Connect')
 
 
 class App(tk.Tk):
@@ -5012,6 +5050,7 @@ class App(tk.Tk):
         self._midi_sent = {}        # what the device has now: kit / pads
         self._midi_want_kit = False
         self._midi_bank_lsb = None
+        self._midi_lost = None
         self.value_clip = None
         self.templates = dict(S.get('kit_templates') or {})
         self.template_name = S.get('kit_template') or ''
@@ -7376,6 +7415,11 @@ class App(tk.Tk):
         if Bank.inst_kind(num) == 'user':
             m.add_command(label='Edit its INST',
                           command=lambda: self.pad_to_inst(p))
+            ii = num - F.INST_USER_BASE
+            on2 = bool(self.bank.buf['instrument'][
+                F.record_offset('instrument', ii) + 27])
+            m.add_command(label='Turn its OSC2 %s' % ('off' if on2 else 'on'),
+                          command=lambda: self.toggle_osc2(ii, not on2))
         self._pad_ctx = m
         try:
             m.tk_popup(e.x_root, e.y_root)
@@ -7454,8 +7498,12 @@ class App(tk.Tk):
         c.ch = clamp(int(self.midi_opts.get('channel', 10)), 1, 16) - 1
         c.g = c.ch
         self.midi = c
-        self.midi_info = {'port': out_name}
+        # nothing is sent to the port until the MPS-10 answers the inquiry
+        self.midi_info = {'port': out_name, 'inp': in_name,
+                          'state': 'waiting'}
+        self._midi_lost = None
         self._midi_sent = {}
+        self._midi_t = 0
         self.save_prefs({'midi': dict(self.midi_opts, out=out_name,
                                       inp=in_name or '')})
         try:
@@ -7463,21 +7511,40 @@ class App(tk.Tk):
         except Exception as e:
             self.flash('MIDI: %s' % e)
         self._midi_poll()
-        self.midi_schedule()
         self._update_conn_ui()
-        self.flash('Connected to %s' % out_name)
+        self._midi_ask_job = self.after(
+            2500, lambda: self._midi_check_answer(c))
+        self.flash('Asking %s for the MPS-10...' % out_name)
         return c
+
+    def _cancel_job(self, name):
+        j = getattr(self, name, None)
+        setattr(self, name, None)
+        if j:
+            try:
+                self.after_cancel(j)
+            except (tk.TclError, ValueError):
+                pass
+
+    def midi_ready(self):
+        return self.midi is not None and \
+            self.midi_info.get('state') == 'ok'
+
+    def _midi_check_answer(self, c):
+        self._midi_ask_job = None
+        if self.midi is c and self.midi_info.get('state') == 'waiting':
+            self.midi_info['state'] = 'noanswer'
+            self._update_conn_ui()
+            self.flash('No answer from %s: is it the MPS-10, and is the '
+                       'MPS-10 switched on?' % self.midi_info.get('port'),
+                       10000)
 
     def midi_disconnect(self, quiet=False):
         c, self.midi = self.midi, None
-        for job in ('_midi_job', '_midi_poll_job'):
-            j = getattr(self, job, None)
-            if j:
-                try:
-                    self.after_cancel(j)
-                except tk.TclError:
-                    pass
-                setattr(self, job, None)
+        if not quiet:
+            self._midi_lost = None
+        for job in ('_midi_job', '_midi_poll_job', '_midi_ask_job'):
+            self._cancel_job(job)
         if c is not None:
             try:
                 c.send(MIDI.editor_command(1, c.g))
@@ -7491,12 +7558,21 @@ class App(tk.Tk):
 
     def _update_conn_ui(self):
         try:
-            if self.midi is not None:
-                info = self.midi_info
+            state = self.midi_info.get('state') if self.midi else None
+            if self._midi_lost:
+                self.conn_btn.configure(text='○ MPS-10 unplugged, waiting...',
+                                        fg=WARN)
+            elif state == 'ok':
                 txt = '● MPS-10 connected'
-                if info.get('system'):
-                    txt += ' (system %s)' % info['system']
+                if self.midi_info.get('system'):
+                    txt += ' (system %s)' % self.midi_info['system']
                 self.conn_btn.configure(text=txt, fg=LCD_CURSOR)
+            elif state == 'waiting':
+                self.conn_btn.configure(text='◌ Waiting for the MPS-10...',
+                                        fg=LCD_DIM)
+            elif state == 'noanswer':
+                self.conn_btn.configure(text='○ No answer from that port',
+                                        fg=WARN)
             else:
                 self.conn_btn.configure(text='○ MPS-10 not connected',
                                         fg='#8a8a92')
@@ -7533,9 +7609,10 @@ class App(tk.Tk):
         """Make the device match the editor: switch to the editor's kit,
         then (live mode) send the kit and the user INSTs on its pads, but
         only what changed since the last send."""
-        self._midi_job = None
+        self._cancel_job('_midi_job')
         c = self.midi
-        if c is None or self.bank is None or not self.bank.is_loaded('kit'):
+        if not self.midi_ready() or self.bank is None or \
+                not self.bank.is_loaded('kit'):
             return 0
         opts, sent, n = self.midi_opts, self._midi_sent, 0
         if force:
@@ -7578,12 +7655,31 @@ class App(tk.Tk):
         return n
 
     def _midi_poll(self):
-        self._midi_poll_job = None
+        self._cancel_job('_midi_poll_job')
         c = self.midi
-        if c is None:
+        lost = getattr(self, '_midi_lost', None)
+        if c is None and not lost:
             return
-        for data in c.poll():
-            self.midi_receive(data)
+        self._midi_t = getattr(self, '_midi_t', 0) + 1
+        if c is not None:
+            for data in c.poll():
+                self.midi_receive(data)
+        real = c.mido is not None if c is not None else bool(lost)
+        if real and self._midi_t % 50 == 0:          # every 2 s
+            ins, outs = MIDI.list_ports(c.mido if c else None)
+            if c is not None and self.midi_info.get('port') not in outs:
+                port = (self.midi_info.get('port'),
+                        self.midi_info.get('inp'))
+                self.midi_disconnect(quiet=True)
+                self._midi_lost = port
+                self._update_conn_ui()
+                self.flash('The MPS-10 was unplugged or switched off. It '
+                           'reconnects when it comes back.', 10000)
+            elif c is None and lost and lost[0] in outs:
+                self._midi_lost = None
+                self.midi_connect(lost[0], lost[1] if lost[1] in ins
+                                  else None)
+                return
         try:
             self._midi_poll_job = self.after(40, self._midi_poll)
         except tk.TclError:
@@ -7597,8 +7693,11 @@ class App(tk.Tk):
         k = m['kind']
         if k == 'identity':
             self.midi_info.update(m)
+            self.midi_info['state'] = 'ok'
             c.g = m['channel']
             self._update_conn_ui()
+            self.flash('Connected to the MPS-10 (system %s).' % m['system'])
+            self.midi_schedule()
         elif k == 'result':
             if m['code'] not in (0, 0x10):
                 self.flash('MPS-10 says: %s' % m['text'], 8000)
@@ -7628,7 +7727,7 @@ class App(tk.Tk):
                        '(unsaved, Undo to go back).' % (self.kit_idx + 1))
 
     def _need_midi(self):
-        if self.midi is None:
+        if not self.midi_ready():
             self.open_connected()
             self.flash('Connect to the MPS-10 first (Device > Connected '
                        'mode).')
@@ -7686,6 +7785,46 @@ class App(tk.Tk):
             self.sel_blocks = set()
         self.inst_idx = i
         self.layer = self.block = 0
+
+    def toggle_osc2(self, ii=None, on=None):
+        """Turn the INST's OSC2 on or off (its blocks are kept, so turning
+        it back on brings them back)."""
+        ii = self.inst_idx if ii is None else ii
+        if ii is None or self.bank is None or \
+                not self.bank.is_loaded('instrument'):
+            return None
+        buf = self.bank.buf['instrument']
+        o = F.record_offset('instrument', ii) + 27
+        on = (not buf[o]) if on is None else bool(on)
+        if bool(buf[o]) == on:
+            return on
+        self.label_next('OSC2 %s' % ('on' if on else 'off'))
+        buf[o] = 1 if on else 0
+        self.bank.mark_dirty('instrument')
+        if not on and self.osc == 1 and ii == self.inst_idx:
+            self.osc = 0
+            self.sel_blocks = set()
+            self.layer = self.block = 0
+        self.after_param_change(None, rebuild=True)
+        self.flash('OSC2 of %s is %s.' % (F.read_name(
+            buf, 'instrument', ii), 'ON' if on else 'OFF (its blocks are '
+            'kept; turn it on to get them back)'))
+        return on
+
+    def osc2_menu(self, e):
+        if self.inst_idx is None:
+            return 'break'
+        on = bool(self.bank.buf['instrument'][
+            F.record_offset('instrument', self.inst_idx) + 27])
+        m = tk.Menu(self, tearoff=0)
+        m.add_command(label='Turn OSC2 %s' % ('off' if on else 'on'),
+                      command=lambda: self.toggle_osc2(on=not on))
+        self._osc2_menu = m
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+        return 'break'
 
     def set_osc(self, o):
         self.osc = o

@@ -279,6 +279,11 @@ pads to match.
 copy picked rows A to B or B to A. **Batch rename** (find/replace, regex,
 prefix, suffix, case) shows a preview before it changes anything.
 
+**OSC2 on / off.** On the INST pages, the OSC2 ON / OFF switch at the top
+right turns the INST's second oscillator on or off in one click. The pad
+right-click menu has "Turn its OSC2 off / on" too. Turning it off keeps the
+OSC2 blocks, so turning it back on brings them back.
+
 ### Connected mode (MPS-10 over USB MIDI)
 
 Plug the MPS-10 into the computer with USB and open **Device > Connected
@@ -286,7 +291,11 @@ mode** (Cmd/Ctrl-K), or click "MPS-10 not connected" at the top right. The
 first time, install the MIDI packages in Terminal:
 `pip3 install mido python-rtmidi`.
 
-Pick the MPS-10's port under Send to / Listen to and press Connect. Three
+Pick the MPS-10's port under Send to / Listen to and press Connect. The
+editor only picks MPS-10 ports by itself, and it sends nothing until the
+MPS-10 answers ("Connected to the MPS-10 ... system 2.01"). If the MPS-10 is
+unplugged or switched off, the editor says so and reconnects when it comes
+back. Three
 switches decide what follows what:
 
 - **Picking a kit here switches the MPS-10 to that kit.** The editor sends

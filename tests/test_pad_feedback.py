@@ -169,6 +169,37 @@ class TestListAndSamples(FCase):
                           for i in app.bank.valid_indices('sample')], names)
 
 
+class TestOsc2Switch(FCase):
+    def test_turn_osc2_off_and_on(self):
+        app = self.app
+        ib = app.bank.buf['instrument']
+        o = F.record_offset('instrument', self.snare)
+        ib[o + 27] = 1
+        app.set_inst(self.snare)
+        app.set_mode('inst')
+        app.goto_page(next(i for i, c in enumerate(G.MODES['inst'])
+                           if c is G.LayerListPage))
+        app.set_osc(1)
+        self.assertIn('ON', app.page.osc2_switch.cget('text'))
+        app.page.osc2_switch.event_generate('<Button-1>')
+        self.assertEqual(ib[o + 27], 0)
+        self.assertEqual(app.osc, 0)                   # back to OSC1
+        self.assertIn('OFF', app.page.osc2_switch.cget('text'))
+        # pad right-click menu turns it back on
+        e = mock.Mock(x_root=0, y_root=0)
+        with mock.patch.object(tk_menu(), 'tk_popup'):
+            app.pad_menu(0, e)
+        m = app._pad_ctx
+        i = next(i for i in range(m.index('end') + 1)
+                 if m.type(i) == 'command' and
+                 'OSC2' in m.entrycget(i, 'label'))
+        self.assertEqual(m.entrycget(i, 'label'), 'Turn its OSC2 on')
+        m.invoke(i)
+        self.assertEqual(ib[o + 27], 1)
+        app.undo()
+        self.assertEqual(ib[o + 27], 0)
+
+
 def tk_menu():
     import tkinter
     return tkinter.Menu
