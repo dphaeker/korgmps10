@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import messagebox
 
 import mps10_format as F
+import mps10_log as L
 import mps10_midi as MIDI
 from mps10_bank import Bank
 
@@ -82,6 +83,7 @@ class MidiMixin(object):
         self._midi_ask_job = None
         if self.midi is c and self.midi_info.get('state') == 'waiting':
             self.midi_info['state'] = 'noanswer'
+            L.log('MIDI: no answer from the device')
             self._update_conn_ui()
             self.flash('No answer from %s: is it the MPS-10, and is the '
                        'MPS-10 switched on?' % self.midi_info.get('port'),
@@ -239,6 +241,7 @@ class MidiMixin(object):
         if m is None or c is None:
             return
         k = m['kind']
+        L.log('MIDI in: %s', k)
         if k == 'identity':
             self.midi_info.update(m)
             self.midi_info['state'] = 'ok'

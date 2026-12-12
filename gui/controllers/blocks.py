@@ -4,7 +4,6 @@ once, OSC2 on / off.
 
 
 import os
-import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog
 
 import mps10_format as F
@@ -12,7 +11,7 @@ import mps10_import as MI
 import mps10_layout as LY
 
 from ..util import clamp
-from ..widgets import Chooser
+from ..widgets import Chooser, Menu
 
 
 class BlockMixin(object):
@@ -311,7 +310,7 @@ class BlockMixin(object):
             return 'break'
         n = len(cells)
         layers = sorted({r for r, _c in cells})
-        m = tk.Menu(self, tearoff=0)
+        m = Menu(self, tearoff=0)
         m.add_command(label='Remove %s' % ('this block' if n == 1 else
                                            '%d blocks' % n),
                       command=lambda: self.remove_blocks(cells))
@@ -382,7 +381,7 @@ class BlockMixin(object):
             return 'break'
         on = bool(self.bank.buf['instrument'][
             F.record_offset('instrument', self.inst_idx) + 27])
-        m = tk.Menu(self, tearoff=0)
+        m = Menu(self, tearoff=0)
         m.add_command(label='Turn OSC2 %s' % ('off' if on else 'on'),
                       command=lambda: self.toggle_osc2(on=not on))
         self._osc2_menu = m

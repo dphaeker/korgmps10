@@ -10,6 +10,7 @@ from tkinter import messagebox, ttk
 
 import mps10_audio as A
 import mps10_format as F
+import mps10_log as L
 import mps10_settings as S
 try:
     import mps10_presets as P
@@ -21,6 +22,7 @@ from .controllers.clipboard import ClipboardMixin
 from .controllers.dragdrop import DragDropMixin
 from .controllers.files import FileMixin
 from .controllers.history import HistoryMixin
+from .controllers.log import LogMixin, trace
 from .controllers.midi import MidiMixin
 from .controllers.pads import PadMixin
 from .controllers.sound import SoundMixin
@@ -37,10 +39,11 @@ from .theme import (
     PANEL_Y, RIGHT_CLICK, UNIT_H, WIN_W, pad_rects, pad_rects_compact)
 from .util import clamp
 from .widgets import (
+    Menu,
     AutoScrollbar, FlatButton, Knob, PanelButton, _wheel_scroll)
 
 
-class App(HistoryMixin, FileMixin, BlockMixin, DragDropMixin, ClipboardMixin, ToolsMixin, PadMixin, SoundMixin, MidiMixin, tk.Tk):
+class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, ClipboardMixin, ToolsMixin, PadMixin, SoundMixin, MidiMixin, tk.Tk):
     """The editor window. Its behaviour lives in the controller mixins
     (gui/controllers/); this class builds the window and the LCD and
     ties them together."""
@@ -161,8 +164,8 @@ class App(HistoryMixin, FileMixin, BlockMixin, DragDropMixin, ClipboardMixin, To
     def _build_menu(self):
         mod = 'Command' if sys.platform == 'darwin' else 'Control'
         acc = 'Cmd' if sys.platform == 'darwin' else 'Ctrl'
-        mb = tk.Menu(self)
-        fm = tk.Menu(mb, tearoff=0)
+        mb = Menu(self)
+        fm = Menu(mb, tearoff=0)
         fm.add_command(label='Open bank...', command=self.browse,
                        accelerator='%s+O' % acc)
         fm.add_command(label='Write (save to bank)', command=self.save,
@@ -187,7 +190,7 @@ class App(HistoryMixin, FileMixin, BlockMixin, DragDropMixin, ClipboardMixin, To
         fm.add_command(label='Quit', command=self._on_close,
                        accelerator='%s+Q' % acc)
         mb.add_cascade(label='File', menu=fm)
-        em = tk.Menu(mb, tearoff=0)
+        em = Menu(mb, tearoff=0)
         em.add_command(label='Undo', command=self.undo,
                        accelerator='%s+Z' % acc)
         em.add_command(label='Redo', command=self.redo,
@@ -200,13 +203,13 @@ class App(HistoryMixin, FileMixin, BlockMixin, DragDropMixin, ClipboardMixin, To
         mb.add_cascade(label='Edit', menu=em)
         self.edit_menu = em
 
-        sm = tk.Menu(mb, tearoff=0)
+        sm = Menu(mb, tearoff=0)
         self.v_audio = tk.BooleanVar(value=bool(self.prefs['audio_on']))
         sm.add_checkbutton(label='Play pads when clicked',
                            variable=self.v_audio,
                            command=lambda: self.set_pref(
                                'audio_on', self.v_audio.get()))
-        vm = tk.Menu(sm, tearoff=0)
+        vm = Menu(sm, tearoff=0)
         self.v_vel = tk.StringVar(value=self._vel_key())
         vm.add_radiobutton(label='From where you click (bottom soft, top '
                            'loud)', variable=self.v_vel, value='position',
@@ -229,7 +232,7 @@ class App(HistoryMixin, FileMixin, BlockMixin, DragDropMixin, ClipboardMixin, To
         sm.add_checkbutton(label='Cycle round robins', variable=self.v_rr,
                            command=lambda: self.set_pref(
                                'round_robin', self.v_rr.get()))
-        om = tk.Menu(sm, tearoff=0)
+        om = Menu(sm, tearoff=0)
         self.v_vol = tk.IntVar(value=int(self.prefs['volume']))
         for v in (100, 80, 60, 40, 20):
             om.add_radiobutton(label='%d%%' % v, variable=self.v_vol, value=v,
@@ -240,13 +243,13 @@ class App(HistoryMixin, FileMixin, BlockMixin, DragDropMixin, ClipboardMixin, To
                        accelerator='Space')
         sm.add_command(label='Audio player: %s' % self.player.describe(),
                        state='disabled')
-        tm = tk.Menu(sm, tearoff=0)
+        tm = Menu(sm, tearoff=0)
         self.template_menu = tm
         self.v_template = tk.StringVar(value=self.template_name)
         self._fill_template_menu()
         sm.add_cascade(label='Kit template for imports', menu=tm)
         mb.add_cascade(label='Settings', menu=sm)
-        vw = tk.Menu(mb, tearoff=0)
+        vw = Menu(mb, tearoff=0)
         self.v_lib = tk.BooleanVar(value=True)
         self.v_insp = tk.BooleanVar(value=True)
         vw.add_checkbutton(label='Library panel (samples, INSTs, kits, files)',
@@ -266,7 +269,7 @@ class App(HistoryMixin, FileMixin, BlockMixin, DragDropMixin, ClipboardMixin, To
                            value='compact', variable=self.v_layout,
                            command=lambda: self.set_layout('compact'))
         mb.add_cascade(label='View', menu=vw)
-        dm = tk.Menu(mb, tearoff=0)
+        dm = Menu(mb, tearoff=0)
         dm.add_command(label='Connected mode (MPS-10 over USB)...',
                        command=self.open_connected,
                        accelerator='%s+K' % acc)
@@ -884,7 +887,14 @@ class App(HistoryMixin, FileMixin, BlockMixin, DragDropMixin, ClipboardMixin, To
         self.destroy()
 
 
+trace(App)
+
+
 def main():
     path = sys.argv[1] if len(sys.argv) > 1 else None
+    try:
+        print('Log file:', L.start())
+    except OSError as e:                    # read-only folder: run without
+        print('No log file (%s)' % e)
     app = App(path)
     app.mainloop()

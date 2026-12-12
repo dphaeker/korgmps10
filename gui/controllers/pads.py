@@ -2,7 +2,6 @@
 """
 
 
-import tkinter as tk
 
 import mps10_format as F
 from mps10_bank import Bank
@@ -10,7 +9,7 @@ from mps10_bank import Bank
 from ..theme import (
     CYAN, FONT, F_PAD_NUM, F_PAD_TXT, GREEN, MAGENTA, MULTI_MASK, PAD_FACE,
     PAD_HATCH, PAD_LONG, PAD_NAMES, PAD_SEL)
-from ..widgets import Chooser
+from ..widgets import Chooser, Menu
 
 
 class PadMixin(object):
@@ -251,7 +250,7 @@ class PadMixin(object):
         self.select_pad_follow(p)
         self.render_lcd()
         num = self.pad_inst_number(p)
-        m = tk.Menu(self, tearoff=0)
+        m = Menu(self, tearoff=0)
         if p not in self.sel_pads:
             self.sel_pads = set()
         if num:
