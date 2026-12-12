@@ -258,6 +258,22 @@ moment.
 
 **View** menu: show or hide either panel (remembered).
 
+### Two layouts
+
+**View > Layout** switches between two looks (the choice is remembered):
+
+- **MPS-10 panel** (default): pads arranged like the device, the screen in
+  the middle with knobs and hardware-style buttons.
+- **Compact**: pads 1-10 in one row across the top, A-D, the pedal and
+  STOP ALL in a second row, and a larger screen below with a column of
+  plain buttons (MODE, PAGE ◀ ▶, VALUE − + and Enter, Edit / Exit, record
+  Prev / Next, Write).
+
+![Compact layout](docs/layout_compact.png)
+
+The library and inspector panels, drag and drop, and undo work the same in
+both.
+
 ### Undo and redo
 
 Every change can be undone: **Edit > Undo** (Ctrl+Z, or Cmd+Z on a Mac),

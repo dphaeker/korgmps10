@@ -72,3 +72,38 @@ class TestAutoScrollbar(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+from test_side_panels import GuiCase    # noqa: E402
+
+
+class TestLayoutSwitch(GuiCase):
+    def test_switch_and_back(self):
+        app = self.app
+        self.assertEqual(app.layout, 'panel')
+        saved = []
+        app.save_prefs = lambda u: saved.append(u)
+        app.set_layout('compact')
+        app.update()
+        self.assertEqual(saved[-1], {'layout': 'compact'})
+        self.assertEqual(app.LCD_W, G.C_LCD_W)
+        self.assertIsInstance(app.btn_write, G.FlatButton)
+        self.assertTrue(app.lcd.winfo_exists())
+        r = app.rects
+        self.assertTrue(all(r[p][1] == r[0][1] for p in range(10)))
+        # pads, modes and pages still work
+        app.click_pad(5)
+        self.assertEqual(app.pad_idx, 5)
+        self.assertIsInstance(app.page, G.PadEditPage)
+        app.set_mode('inst')
+        self.assertTrue(app.mode_btns['inst'].lit)
+        app._drop_on_pad(6, 'inst', self.crash)
+        self.assertEqual(app.pad_inst_number(6),
+                         G.F.INST_USER_BASE + self.crash)
+        app.undo()
+        self.assertEqual(app.pad_inst_number(6), 0)
+        app.set_layout('panel')
+        app.update()
+        self.assertIsInstance(app.btn_write, G.PanelButton)
+        self.assertEqual(app.LCD_W, G.LCD_W)
+        self.assertEqual(app.v_layout.get(), 'panel')

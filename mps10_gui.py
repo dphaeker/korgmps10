@@ -148,6 +148,35 @@ def pad_rects():
     return r
 
 
+# Compact layout: every pad in two rows across the top, a big screen below
+# with plain buttons beside it.
+C_ROW1_H, C_ROW2_H, C_GAP = 76, 44, 6
+C_SIDE_W = 150                     # button column left of the screen
+C_LCD_Y = 10 + C_ROW1_H + C_GAP + C_ROW2_H + 12
+C_LCD_W = WIN_W - 24 - C_SIDE_W - 12
+C_LCD_H = 470
+C_UNIT_H = C_LCD_Y + C_LCD_H + 18
+
+
+def pad_rects_compact():
+    """{pad: rect} plus the STOP ALL rect for the compact layout: pads 1-10
+    in the first row, A-D and the pedal (then STOP ALL) in the second."""
+    r = {}
+    w1 = (WIN_W - 24 - 9 * C_GAP) / 10.0
+    y = 10
+    for i in range(10):
+        x = 12 + i * (w1 + C_GAP)
+        r[i] = (x, y, x + w1, y + C_ROW1_H)
+    w2 = (WIN_W - 24 - 5 * C_GAP) / 6.0
+    y = 10 + C_ROW1_H + C_GAP
+    for k, p in enumerate((10, 11, 12, 13, 14)):
+        x = 12 + k * (w2 + C_GAP)
+        r[p] = (x, y, x + w2, y + C_ROW2_H)
+    x = 12 + 5 * (w2 + C_GAP)
+    stop = (x, y, x + w2, y + C_ROW2_H)
+    return r, stop
+
+
 # ------------------------------------------------------------ helpers ------
 def clamp(v, lo, hi):
     return max(lo, min(hi, v))
@@ -411,6 +440,47 @@ class PanelButton(tk.Canvas):
         self.draw()
         if 0 <= e.x <= self.w and 0 <= e.y <= self.h + 12 and self.command:
             self.command()
+
+
+class FlatButton(tk.Label):
+    """A plain, modern button for the compact layout (a Label, so colours
+    work on macOS too). Same set_lit() as PanelButton: lit = highlighted."""
+
+    BG, HOVER, DOWN, FG = '#2b2d33', '#373a42', '#1e1f23', '#e6e6ea'
+
+    def __init__(self, parent, text, command, width=None, font=None,
+                 lit_color='#2d6cb5'):
+        super().__init__(parent, text=text, bg=self.BG, fg=self.FG,
+                         font=font or (FONT, 10, 'bold'), padx=10, pady=5,
+                         cursor='hand2', width=width or 0)
+        self.command, self.lit, self.lit_color = command, False, lit_color
+        self._hover = False
+        self.bind('<Enter>', lambda e: self._set_hover(True))
+        self.bind('<Leave>', lambda e: self._set_hover(False))
+        self.bind('<ButtonPress-1>', lambda e: self.configure(bg=self.DOWN))
+        self.bind('<ButtonRelease-1>', self._release)
+
+    def _colour(self):
+        if self.lit:
+            return self.lit_color
+        return self.HOVER if self._hover else self.BG
+
+    def _set_hover(self, on):
+        self._hover = on
+        self.configure(bg=self._colour())
+
+    def _release(self, e):
+        self.configure(bg=self._colour())
+        if 0 <= e.x <= self.winfo_width() and 0 <= e.y <= self.winfo_height():
+            self.command()
+
+    def set_lit(self, lit, color=None):
+        self.lit = lit
+        if color is not None and color != LED_RED:
+            self.lit_color = color
+        elif color == LED_RED:
+            self.lit_color = '#b33a3a'
+        self.configure(bg=self._colour())
 
 
 class Knob(tk.Canvas):
@@ -2429,6 +2499,7 @@ MODES = {
     'sample': [SampleTopPage, SampleEditPage],
     'utility': [DataPage, CategoryPage, SampleCategoryPage],
 }
+LAYOUTS = ('panel', 'compact')
 MODE_LABELS = [('kit', 'KIT'), ('inst', 'INST'), ('sample', 'SAMPLE'),
                ('utility', 'UTILITY')]
 
@@ -3145,6 +3216,9 @@ class App(tk.Tk):
         self._usage = None
         self._block_grids = []
         self.library = self.inspector = None
+        self.layout = S.get('layout') if S.get('layout') in LAYOUTS else \
+            'panel'
+        self._set_layout_sizes()
         self.history = None
         self._next_label = None
         self._build_menu()
@@ -3281,6 +3355,14 @@ class App(tk.Tk):
         vw.add_checkbutton(label='Inspector panel (pad, velocity, layout, FX)',
                            variable=self.v_insp,
                            command=lambda: self.toggle_panel('inspector'))
+        vw.add_separator()
+        self.v_layout = tk.StringVar(value=self.layout)
+        vw.add_radiobutton(label='Layout: MPS-10 panel', value='panel',
+                           variable=self.v_layout,
+                           command=lambda: self.set_layout('panel'))
+        vw.add_radiobutton(label='Layout: compact (pads on top, big screen)',
+                           value='compact', variable=self.v_layout,
+                           command=lambda: self.set_layout('compact'))
         mb.add_cascade(label='View', menu=vw)
         self.config(menu=mb)
         self.menubar = mb
@@ -3319,7 +3401,7 @@ class App(tk.Tk):
             self.main.add(self.library, width=LIB_W, minsize=200,
                           stretch='never')
         self.main.add(self.right, minsize=320, stretch='always')
-        self.right.add(self.unit_box, height=UNIT_H, minsize=160,
+        self.right.add(self.unit_box, height=self.unit_h, minsize=160,
                        stretch='always')
         if self.v_insp.get():
             self.right.add(self.inspector, height=INSP_H, minsize=120,
@@ -3328,7 +3410,7 @@ class App(tk.Tk):
             self._sized = True
             sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
             w = WIN_W + 16 + (LIB_W + 6 if self.v_lib.get() else 0)
-            h = 64 + UNIT_H + (INSP_H + 6 if self.v_insp.get() else 0)
+            h = 64 + self.unit_h + (INSP_H + 6 if self.v_insp.get() else 0)
             self.geometry('%dx%d' % (min(w, sw - 20), min(h, sh - 80)))
 
     def toggle_panel(self, which):
@@ -3623,9 +3705,9 @@ class App(tk.Tk):
     def _build_unit(self):
         box = tk.Frame(self.right, bg=BODY)
         self.unit_box = box
-        c = tk.Canvas(box, width=WIN_W, height=UNIT_H, bg=BODY,
-                      highlightthickness=0,
-                      scrollregion=(0, 0, WIN_W, UNIT_H))
+        uh = self.unit_h
+        c = tk.Canvas(box, width=WIN_W, height=uh, bg=BODY,
+                      highlightthickness=0, scrollregion=(0, 0, WIN_W, uh))
         c.grid(row=0, column=0, sticky='nsew')
         sy = AutoScrollbar(box, c, command=c.yview, width=12)
         sx = AutoScrollbar(box, c, command=c.xview, width=12,
@@ -3635,9 +3717,15 @@ class App(tk.Tk):
         box.columnconfigure(0, weight=1)
         _wheel_scroll(c)
         self.unit = c
-        self.rects = pad_rects()
+        compact = self.layout == 'compact'
+        if compact:
+            self.rects, self.stop_rect = pad_rects_compact()
+        else:
+            self.rects = pad_rects()
+            self.stop_rect = (self.rects[12][0], self.rects[14][1],
+                              self.rects[13][2], self.rects[14][3])
         # body outline
-        c.create_rectangle(4, 4, WIN_W - 4, UNIT_H - 4, outline=BODY_EDGE,
+        c.create_rectangle(4, 4, WIN_W - 4, uh - 4, outline=BODY_EDGE,
                            width=2)
         for p, (x0, y0, x1, y1) in self.rects.items():
             tag = 'pad%d' % p
@@ -3645,22 +3733,24 @@ class App(tk.Tk):
                        lambda e, p=p: self.click_pad(p, e))
             c.tag_bind(tag, '<Double-Button-1>',
                        lambda e, p=p: self.pad_to_inst(p))
-        c.create_text(18, self.rects[10][1] - 8, anchor='w',
-                      text='EXTERNAL INPUTS', fill='#6a6a72',
-                      font=(FONT, 8, 'bold'))
-        rx = self.rects[12][0]
-        c.create_text(rx + 6, self.rects[12][1] - 8, anchor='w',
-                      text='EXTERNAL INPUTS', fill='#6a6a72',
-                      font=(FONT, 8, 'bold'))
+        if not compact:
+            c.create_text(18, self.rects[10][1] - 8, anchor='w',
+                          text='EXTERNAL INPUTS', fill='#6a6a72',
+                          font=(FONT, 8, 'bold'))
+            rx = self.rects[12][0]
+            c.create_text(rx + 6, self.rects[12][1] - 8, anchor='w',
+                          text='EXTERNAL INPUTS', fill='#6a6a72',
+                          font=(FONT, 8, 'bold'))
         self._build_stop_button()
-        self._build_panel()
+        if compact:
+            self._build_panel_compact()
+        else:
+            self._build_panel()
 
     def _build_stop_button(self):
         """STOP ALL at the lower right, mirroring the pedal pad."""
         c = self.unit
-        x0, x1 = self.rects[12][0], self.rects[13][2]
-        y0 = self.rects[14][1]
-        y1 = self.rects[14][3]
+        x0, y0, x1, y1 = self.stop_rect
         tag = 'stopall'
         c.create_rectangle(x0, y0, x1, y1, fill='#2b1a1c', outline='#0b0b0c',
                            width=2, tags=tag)
@@ -3675,6 +3765,101 @@ class App(tk.Tk):
         c.tag_bind(tag, '<Button-1>', lambda e: self.stop_all())
         c.tag_bind(tag, '<Enter>', lambda e: c.configure(cursor='hand2'))
         c.tag_bind(tag, '<Leave>', lambda e: c.configure(cursor=''))
+
+    def _set_layout_sizes(self):
+        if self.layout == 'compact':
+            self.LCD_W, self.LCD_H = C_LCD_W, C_LCD_H
+            self.unit_h = C_UNIT_H
+        else:
+            self.LCD_W, self.LCD_H = LCD_W, LCD_H
+            self.unit_h = UNIT_H
+        self.LCD_BODY_H = self.LCD_H - 30 - 24 - 6
+
+    def set_layout(self, name):
+        """Switch between the MPS-10 panel and the compact layout."""
+        if name not in LAYOUTS or name == self.layout:
+            return
+        self.layout = name
+        if hasattr(self, 'v_layout'):
+            self.v_layout.set(name)
+        self.save_prefs({'layout': name})
+        self._set_layout_sizes()
+        self._block_grids = []
+        self.page = None
+        old = self.unit_box
+        self._build_unit()
+        self.layout_panels()
+        old.destroy()
+        if self.v_insp.get():
+            self.update_idletasks()
+            try:
+                self.right.sash_place(0, 0, self.unit_h)
+            except tk.TclError:
+                pass
+        self.redraw_pads()
+        self.render_lcd()
+        self.update_status()
+        self._update_stop_led()
+
+    def _build_panel_compact(self):
+        """Compact layout: the screen fills the width under the pads, with a
+        column of plain buttons on its left."""
+        y = C_LCD_Y
+        col = tk.Frame(self.unit, bg=BODY)
+        self.unit.create_window(12, y, window=col, anchor='nw',
+                                width=C_SIDE_W, height=C_LCD_H + 8)
+
+        def head(text):
+            tk.Label(col, text=text, bg=BODY, fg='#8a8a92',
+                     font=(FONT, 8, 'bold'), anchor='w').pack(
+                         fill='x', pady=(6, 1))
+
+        def row():
+            f = tk.Frame(col, bg=BODY)
+            f.pack(fill='x', pady=1)
+            return f
+        head('MODE')
+        self.mode_btns = {}
+        for m, lab in MODE_LABELS:
+            b = FlatButton(col, lab, lambda m=m: self.set_mode(m))
+            b.pack(fill='x', pady=1)
+            self.mode_btns[m] = b
+        head('PAGE')
+        r = row()
+        FlatButton(r, '◀', lambda: self.turn_page(-1)).pack(
+            side='left', fill='x', expand=True, padx=(0, 1))
+        FlatButton(r, '▶', lambda: self.turn_page(1)).pack(
+            side='left', fill='x', expand=True, padx=(1, 0))
+        head('VALUE')
+        r = row()
+        FlatButton(r, '−', lambda: self.turn_value(-1)).pack(
+            side='left', fill='x', expand=True, padx=(0, 1))
+        FlatButton(r, '+', lambda: self.turn_value(1)).pack(
+            side='left', fill='x', expand=True, padx=(1, 0))
+        FlatButton(col, 'Enter', self.press_enter).pack(fill='x', pady=1)
+        r = row()
+        self.btn_edit = FlatButton(r, 'Edit', self.press_edit)
+        self.btn_exit = FlatButton(r, 'Exit', self.press_exit)
+        self.btn_edit.pack(side='left', fill='x', expand=True, padx=(0, 1))
+        self.btn_exit.pack(side='left', fill='x', expand=True, padx=(1, 0))
+        head('RECORD')
+        r = row()
+        self.btn_minus = FlatButton(r, '− Prev', lambda: self.step_record(-1))
+        self.btn_plus = FlatButton(r, 'Next +', lambda: self.step_record(1))
+        self.btn_minus.pack(side='left', fill='x', expand=True, padx=(0, 1))
+        self.btn_plus.pack(side='left', fill='x', expand=True, padx=(1, 0))
+        self.btn_write = FlatButton(col, 'Write (save)', self.save)
+        self.btn_write.pack(fill='x', pady=(10, 1))
+        # the screen
+        x = 12 + C_SIDE_W + 12
+        bez = tk.Frame(self.unit, bg='#050506', highlightthickness=1,
+                       highlightbackground='#55555c')
+        self.unit.create_window(x, y, window=bez, anchor='nw',
+                                width=self.LCD_W + 8, height=self.LCD_H + 8)
+        self.lcd = tk.Frame(bez, bg=LCD_BG, width=self.LCD_W,
+                            height=self.LCD_H)
+        self.lcd.pack_propagate(False)
+        self.lcd.place(x=3, y=3)
 
     def _build_panel(self):
         pf = tk.Frame(self.unit, bg=PANEL, width=PANEL_W, height=PANEL_H,
@@ -3942,17 +4127,22 @@ class App(tk.Tk):
                 num = self.pad_inst_number(p)
                 name = self.bank.inst_label(num)
                 tx, tw = cx, (x1 - x0) - 20
-                if p >= 10:              # A-D, pedal: name beside the label
+                ty = (y0 + y1) / 2.0 - (2 if small else 0)
+                fnt = F_PAD_TXT if small else (FONT, 12, 'bold')
+                if self.layout == 'compact' and p < 10:
+                    ty = (y0 + 24 + y1 - 10) / 2.0   # under the number
+                    tw = (x1 - x0) - 12
+                    fnt = F_PAD_TXT
+                elif p >= 10:            # A-D, pedal: name beside the label
                     if num == 0:
                         name = 'OFF'
                     lab_w = self._label_w(label) + 16
                     tx = (x0 + lab_w + x1) / 2.0
                     tw = x1 - x0 - lab_w - 8
-                c.create_text(tx, (y0 + y1) / 2.0 - (2 if small else 0),
+                c.create_text(tx, ty,
                               text=name, width=tw,
                               fill='#7d7d84' if num == 0 else '#f0f0f3',
-                              font=F_PAD_TXT if small else (FONT, 12, 'bold'),
-                              justify='center', tags=tag)
+                              font=fnt, justify='center', tags=tag)
         c.tag_raise('pads')
 
     def _label_w(self, text):
