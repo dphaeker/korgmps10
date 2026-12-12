@@ -1,0 +1,262 @@
+"""Copy / paste of pads, blocks, kits, INSTs and samples, by where you last
+clicked.
+"""
+
+
+import tkinter as tk
+
+import mps10_format as F
+import mps10_layout as LY
+
+from ..pages.inst import BlockLayoutPage, LayerListPage
+from ..theme import PAD_LONG
+from ..util import clamp
+
+
+class ClipboardMixin(object):
+    """Copy / paste of pads, blocks, kits, INSTs and samples, by where you last clicked."""
+
+
+    # ---- copy / paste ------------------------------------------------------
+    def _key_copy(self, e):
+        if isinstance(self.focus_get(), tk.Entry):
+            return
+        self.copy()
+        return 'break'
+
+
+    def _key_paste(self, e):
+        if isinstance(self.focus_get(), tk.Entry):
+            return
+        self.paste()
+        return 'break'
+
+
+    def _kit_rec(self, k):
+        o = F.record_offset('kit', k)
+        return o, o + F.RECORD_SIZE['kit']
+
+
+    def copy(self):
+        """Copy what is picked where you last clicked: pads, blocks, or a
+        kit / INST / sample in the library."""
+        if self.bank is None or not self.bank.is_loaded('kit'):
+            return
+        area = self.focus_area
+        clip = None
+        if area == 'blocks' and self.inst_idx is not None and \
+                isinstance(self.page, (BlockLayoutPage, LayerListPage)):
+            cells = self.target_cells()
+            if cells:
+                buf = self.bank.buf['instrument']
+                layers, _sp = LY.load(buf, self.inst_idx, self._osc_base())
+                groups = {}
+                for r, c in cells:
+                    groups.setdefault(r, []).append(layers[r]['blocks'][c])
+                clip = {'kind': 'blocks',
+                        'layers': [(layers[r]['rec'], groups[r])
+                                   for r in sorted(groups)],
+                        'label': '%d block%s' % (len(cells), '' if
+                                                 len(cells) == 1 else 's')}
+        elif area.startswith('lib:'):
+            kind = area[4:]
+            raw = self.library.lists[kind].selected() if self.library else None
+            if raw is not None:
+                if kind == 'kit':
+                    a, z = self._kit_rec(raw)
+                    clip = {'kind': 'kit', 'data': bytes(
+                        self.bank.buf['kit'][a:z]), 'src': raw,
+                        'label': 'kit %s' % F.read_name(
+                            self.bank.buf['kit'], 'kit', raw)}
+                elif kind == 'inst':
+                    clip = {'kind': 'inst', 'idx': raw, 'label': 'INST %s' %
+                            F.read_name(self.bank.buf['instrument'],
+                                        'instrument', raw)}
+                else:
+                    many = self.library.lists['sample'].selected_all()
+                    clip = {'kind': 'sample', 'idx': raw, 'label':
+                            'sample %s' % F.read_name(
+                                self.bank.buf['sample'], 'sample', raw)}
+                    if len(many) > 1:
+                        clip = {'kind': 'samples', 'idx': many[0],
+                                'many': many,
+                                'label': '%d samples' % len(many)}
+        else:
+            pads = sorted(self.sel_pads) or [self.pad_idx]
+            o = F.record_offset('kit', self.kit_idx) + 640
+            buf = self.bank.buf['kit']
+            clip = {'kind': 'pads', 'pads': [
+                (p, bytes(buf[o + 16 * p:o + 16 * p + 16])) for p in pads],
+                'label': PAD_LONG[pads[0]] if len(pads) == 1 else
+                '%d pads' % len(pads)}
+        if clip:
+            self.clip = clip
+            self.pad_clip = clip['pads'][0][1] if clip['kind'] == 'pads' \
+                else self.pad_clip
+            self.flash('Copied %s' % clip['label'])
+
+
+    def paste_label(self):
+        """Menu text for Paste here, or None when nothing fits."""
+        c, area = self.clip, self.focus_area
+        if not c:
+            return None
+        k = c['kind']
+        if area == 'pad':
+            if k == 'pads':
+                return 'Paste %s' % c['label']
+            if k in ('inst', 'sample'):
+                return 'Paste %s onto the pad' % c['label']
+        if area == 'blocks':
+            if k == 'blocks':
+                return 'Paste %s' % c['label']
+            if k == 'samples':
+                return 'Paste %s onto the blocks' % c['label']
+            if k == 'sample':
+                return 'Paste %s onto the blocks' % c['label']
+            if k == 'inst':
+                return 'Paste the layers of %s' % c['label']
+        if area == 'lib:kit' and k == 'kit':
+            return 'Paste %s over this kit' % c['label']
+        if area == 'lib:inst' and k in ('inst', 'blocks'):
+            return 'Paste %s as a new INST' % c['label']
+        if k == 'kit':
+            return 'Paste %s over this kit' % c['label']
+        return None
+
+
+    def paste(self):
+        c, area = self.clip, self.focus_area
+        if self.bank is None or not c:
+            return self.flash('Nothing copied yet.')
+        if not self.paste_label():
+            return self.flash("Can't paste %s here." % c['label'])
+        k = c['kind']
+        if area == 'pad':
+            if k == 'pads':
+                return self.paste_pads(c)
+            if k == 'inst':
+                for p in sorted(self.sel_pads) or [self.pad_idx]:
+                    self.set_pad_inst(p, F.INST_USER_BASE + c['idx'],
+                                      'Paste INST on %s' % PAD_LONG[p])
+                return None
+            return self._drop_on_pad(self.pad_idx, 'sample', c['idx'])
+        if area == 'blocks':
+            if k == 'blocks':
+                return self.paste_blocks(c['layers'])
+            if k == 'samples':
+                return self.set_blocks_samples(
+                    [F.SAMPLE_USER_BASE + r for r in c['many']])
+            if k == 'sample':
+                return self.set_blocks_sample(
+                    F.SAMPLE_USER_BASE + c['idx'])
+            layers, _sp = LY.load(self.bank.buf['instrument'], c['idx'],
+                                  F.OSC1_BASE)
+            return self.paste_blocks([(l['rec'], l['blocks'])
+                                      for l in layers])
+        if area == 'lib:inst':
+            return self.duplicate_inst(c)
+        if k == 'kit':
+            k_to = self.kit_idx
+            if area == 'lib:kit' and self.library:
+                sel = self.library.lists['kit'].selected()
+                k_to = self.kit_idx if sel is None else sel
+            return self.paste_kit(c, k_to)
+
+
+    def paste_pads(self, c):
+        buf = self.bank.buf['kit']
+        o = F.record_offset('kit', self.kit_idx) + 640
+        pads = c['pads']
+        if len(pads) == 1:
+            targets = [(p, pads[0][1]) for p in
+                       (sorted(self.sel_pads) or [self.pad_idx])]
+        else:                                   # same places as copied
+            targets = pads
+        self.label_next('Paste %s' % c['label'])
+        for p, data in targets:
+            buf[o + 16 * p:o + 16 * p + 16] = data
+        self.bank.mark_dirty('kit')
+        self._follow_pad()
+        self.flash('Pasted %s onto %s' % (c['label'], PAD_LONG[targets[0][0]]
+                                          if len(targets) == 1 else
+                                          '%d pads' % len(targets)))
+        self.after_param_change(None, rebuild=True)
+
+
+    def paste_kit(self, c, k):
+        a, z = self._kit_rec(k)
+        self.label_next('Paste kit')
+        self.bank.buf['kit'][a:z] = c['data']
+        self.bank.mark_dirty('kit')
+        self.kit_idx = k
+        self.flash('Pasted %s over U%03d' % (c['label'], k + 1))
+        self.after_param_change(None, rebuild=True)
+
+
+    def duplicate_inst(self, c):
+        buf = self.bank.buf['instrument']
+        if c['kind'] == 'blocks':
+            src = self.inst_idx
+        else:
+            src = c['idx']
+        idx = F.find_free_slot(buf, 'instrument')
+        if idx is None or src is None:
+            return self.flash('No free INST slots left.')
+        a = F.record_offset('instrument', src)
+        z = a + F.RECORD_SIZE['instrument']
+        b = F.record_offset('instrument', idx)
+        self.label_next('Paste INST')
+        buf[b:b + (z - a)] = buf[a:z]
+        name = F.read_name(buf, 'instrument', src)
+        F.set_field(buf, b, 'name', (name[:21] + ' 2')[:24], 24)
+        self.bank.mark_dirty('instrument')
+        self.set_inst(idx)
+        if c['kind'] == 'blocks':
+            def fn(layers, spares):
+                spares[:0] = [blk for l in layers for blk in l['blocks']]
+                layers[:] = [{'rec': r, 'blocks': list(bl)}
+                             for r, bl in c['layers']]
+                LY.spread(layers)
+                return 'New INST from %s' % c['label']
+            return self.edit_layout('Paste blocks as INST', fn, inst=idx)
+        self.flash('New INST U%04d: copy of %s' % (idx, name))
+        self.after_param_change(None, rebuild=True)
+        return idx
+
+
+    def paste_blocks(self, groups):
+        """One layer copied: its blocks become round robins of the current
+        layer. Several layers: they are added as new layers after the
+        current one and the velocity is spread evenly."""
+        groups = [(r, list(b)) for r, b in groups if b]
+        if not groups:
+            return None
+
+        def fn(layers, spares):
+            room = LY.MAX_BLOCKS - LY.block_count(layers)
+            if room <= 0:
+                raise ValueError('All 8 blocks are used: remove one first.')
+            li = clamp(self.layer, 0, max(0, len(layers) - 1))
+            if len(groups) == 1 and layers:
+                take = groups[0][1][:room]
+                layers[li]['blocks'].extend(take)
+                n = len(take)
+                msg = 'Pasted %d block%s as round robins of layer %d' % (
+                    n, '' if n == 1 else 's', li + 1)
+            else:
+                new, n = [], 0
+                for rec, blocks in groups:
+                    take = blocks[:room - n]
+                    if take:
+                        new.append({'rec': rec, 'blocks': take})
+                        n += len(take)
+                layers[li + 1:li + 1] = new
+                LY.spread(layers)
+                msg = 'Pasted %d layer%s' % (len(new), '' if len(new) == 1
+                                              else 's')
+            total = sum(len(b) for _r, b in groups)
+            if n < total:
+                msg += ' (%d did not fit: 8 blocks per OSC)' % (total - n)
+            return msg
+        return self.edit_layout('Paste blocks', fn)

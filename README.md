@@ -186,7 +186,8 @@ and a Mac or Windows computer. Set aside half an hour the first time.
 
 | Path | What's there |
 |---|---|
-| `mps10_gui.py` | The editor |
+| `mps10_gui.py` | Starts the editor |
+| `gui/` | The editor's window code, split by job: `theme`, `widgets`, `dialogs`, `pages/` (LCD screens per mode), `panels`, `tables`, `wave_editor`, `connected`, `controllers/` (history, files, pads, sound, blocks, clipboard, drag and drop, tools, MIDI) and `app.py`. See `gui/__init__.py` |
 | `utilities/` | Everything else: the data model (`mps10_format.py`, `mps10_bank.py`), imports, USB export, deletes, usages, audio, backups, and the command-line tools below |
 | `tests/` | The test suite (`python3 tests/run_all.py`; GUI tests skip without Tkinter or a display) |
 | `docs/` | Screenshots |

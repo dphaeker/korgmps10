@@ -38,7 +38,7 @@ class TestPadOnOff(GuiCase):
         self.assertEqual(app.pad_inst_number(7), U + self.crash)
         app.set_pad_inst(8, 0)
         app.set_inst(None)
-        with mock.patch.object(G, 'Chooser') as ch:
+        with mock.patch('gui.controllers.pads.Chooser') as ch:
             app.toggle_pad(8)                   # nothing known: ask
             self.assertTrue(ch.called)
             ch.call_args[0][4](U + self.crash)  # user picks the crash

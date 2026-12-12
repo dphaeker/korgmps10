@@ -15,6 +15,8 @@ import mps10_format as F            # noqa: E402
 import mps10_midi as MIDI           # noqa: E402
 
 IB = F.INST_USER_BASE
+IDENT = bytes([0xF0, 0x7E, 0x09, 0x06, 0x02, 0x42, 0x68, 0x01, 0x04, 0x00,
+               2, 1, 2, 0, 0xF7])
 
 
 class FakePort(object):
@@ -79,6 +81,11 @@ if GuiCase is not None:
             self.port = FakePort()
             conn = MIDI.Connection(self.port)
             self.assertIsNotNone(app.midi_connect('MPS-10 CTRL', None, conn))
+            self.assertFalse(app.midi_ready())          # until it answers
+            app._midi_job = None
+            self.assertEqual(app.midi_push(), 0)
+            app.midi_receive(IDENT)
+            self.assertTrue(app.midi_ready())
             return conn
 
         def flush(self):
@@ -167,6 +174,53 @@ if GuiCase is not None:
             app.midi_disconnect()
             self.assertTrue(self.port.closed)
             self.assertIsNone(app.midi)
+
+        def test_no_answer_and_unplug(self):
+            app = self.app
+            port = FakePort()
+            c = app.midi_connect('Launchkey DAW Out', None,
+                                 MIDI.Connection(port))
+            app._midi_check_answer(c)
+            self.assertEqual(app.midi_info['state'], 'noanswer')
+            self.assertIn('No answer', app.conn_btn.cget('text'))
+            app.set_kit(4)
+            app._midi_job = None
+            app.midi_push()
+            self.assertEqual(len(port.msgs), 2)      # only the hello
+            self.assertFalse(app.midi_write_kit(ask=False))
+            # unplugged while connected, back again later
+            app.midi_receive(IDENT)
+            c.mido = mock.Mock()
+            app._midi_t = 49
+            with mock.patch.object(MIDI, 'list_ports',
+                                   return_value=([], [])):
+                app._midi_poll()
+            self.assertIsNone(app.midi)
+            self.assertIn('unplugged', app.conn_btn.cget('text'))
+            again = MIDI.Connection(FakePort())
+            app._midi_t = 49
+            with mock.patch.object(MIDI, 'list_ports', return_value=(
+                    [], ['Launchkey DAW Out'])), \
+                    mock.patch.object(MIDI.Connection, 'open',
+                                      return_value=again):
+                app._midi_poll()
+            self.assertIs(app.midi, again)
+
+        def test_window_never_picks_another_device(self):
+            app = self.app
+            with mock.patch.object(MIDI, 'list_ports', return_value=(
+                    ['Launchkey MK3 88 DAW Out'],
+                    ['Launchkey MK3 88 DAW In'])):
+                w = app.open_connected()
+            self.assertEqual(w.v_out.get(), '')
+            self.assertIn('not found', w.status.cget('text'))
+            with mock.patch.object(MIDI, 'list_ports', return_value=(
+                    ['Launchkey MK3 88 DAW Out', 'KORG MPS-10 CTRL OUT'],
+                    ['Launchkey MK3 88 DAW In', 'KORG MPS-10 CTRL IN'])):
+                w.v_out.set('Launchkey MK3 88 DAW In')
+                w.scan()
+            self.assertEqual(w.v_out.get(), 'KORG MPS-10 CTRL IN')
+            self.assertEqual(w.v_in.get(), 'KORG MPS-10 CTRL OUT')
 
         def test_window(self):
             app = self.app

@@ -123,7 +123,7 @@ class TestPanelGui(unittest.TestCase):
         def fake_chooser(_app, _title, choices, _cur, on_pick):
             picked['choices'] = choices
             on_pick(F.INST_USER_BASE + 1)
-        with mock.patch.object(G, 'Chooser', side_effect=fake_chooser):
+        with mock.patch('gui.widgets.Chooser', side_effect=fake_chooser):
             app.press_enter()
         self.assertIn((0, '-- OFF --'), picked['choices'])
         self.assertEqual(F.get_field(app.bank.buf['kit'],

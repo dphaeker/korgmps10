@@ -37,7 +37,8 @@ python3 tests/run_all.py        # GUI tests skip without tkinter / a display
 
 | Path | Purpose |
 |---|---|
-| `mps10_gui.py` | The editor (§3). The only program in the top folder |
+| `mps10_gui.py` | Starts the editor (§3). The only program in the top folder |
+| `gui/` | The editor's window code. `app.py` builds the window and combines the controllers in `controllers/` (one mixin per job: undo history, files, pads, sound, blocks, clipboard, drag and drop, batch tools, MIDI). LCD screens are in `pages/` (one module per mode, with the `MODES` registry). Shared widgets, dialogs, panels, tables, the wave editor and the Connected mode window each have their own module, and `theme.py` holds colours, fonts and geometry |
 | `utilities/` | Everything that is not GUI: the data model, import/export, command-line tools and research scripts (below) |
 | `tests/` | `unittest` suite: `python3 tests/run_all.py` |
 | `docs/` | Screenshots used by the README and this guide |
@@ -279,6 +280,11 @@ pads to match.
 copy picked rows A to B or B to A. **Batch rename** (find/replace, regex,
 prefix, suffix, case) shows a preview before it changes anything.
 
+**OSC2 on / off.** On the INST pages, the OSC2 ON / OFF switch at the top
+right turns the INST's second oscillator on or off in one click. The pad
+right-click menu has "Turn its OSC2 off / on" too. Turning it off keeps the
+OSC2 blocks, so turning it back on brings them back.
+
 ### Connected mode (MPS-10 over USB MIDI)
 
 Plug the MPS-10 into the computer with USB and open **Device > Connected
@@ -286,7 +292,11 @@ mode** (Cmd/Ctrl-K), or click "MPS-10 not connected" at the top right. The
 first time, install the MIDI packages in Terminal:
 `pip3 install mido python-rtmidi`.
 
-Pick the MPS-10's port under Send to / Listen to and press Connect. Three
+Pick the MPS-10's port under Send to / Listen to and press Connect. The
+editor only picks MPS-10 ports by itself, and it sends nothing until the
+MPS-10 answers ("Connected to the MPS-10 ... system 2.01"). If the MPS-10 is
+unplugged or switched off, the editor says so and reconnects when it comes
+back. Three
 switches decide what follows what:
 
 - **Picking a kit here switches the MPS-10 to that kit.** The editor sends
