@@ -109,12 +109,15 @@ PAD_LONG = ['PAD %d' % (i + 1) for i in range(10)] + \
            ['TRIG A', 'TRIG B', 'TRIG C', 'TRIG D', 'PEDAL']
 
 WIN_W = 1280
-LCD_W, LCD_H = 560, 400            # the centre screen
+SIDE_W = 170                       # width of pads 1 and 2 beside the screen
+LCD_H = 400                        # the centre screen (its width fills in)
 CC_Y, CC_H = 10, 38                # CC pads 7-10
 MID_Y, MID_H = 56, 96              # pads 3-6
 EXT_H, PED_H, GAP = 54, 44, 16     # triggers A-D, pedal / STOP ALL
-PANEL_W, PANEL_H = LCD_W + 214, LCD_H + 78
-PANEL_X, PANEL_Y = (WIN_W - PANEL_W) // 2, MID_Y + MID_H + 8
+PANEL_X = 12 + SIDE_W + 10
+PANEL_W, PANEL_H = WIN_W - 2 * PANEL_X, LCD_H + 78
+LCD_W = PANEL_W - 214
+PANEL_Y = MID_Y + MID_H + 8
 BOT_Y, BOT_H = PANEL_Y, PANEL_H - (GAP + EXT_H + GAP + PED_H)
 UNIT_H = PANEL_Y + PANEL_H + 12
 WIN_H = UNIT_H + 56
@@ -164,6 +167,99 @@ def fmt_cents(v):
 
 def parse_cents(s):
     return int(round(float(s) * 100))
+
+
+class AutoScrollbar(tk.Scrollbar):
+    """A thin scroll bar that floats over the right (or bottom) edge of the
+    widget it scrolls and stays hidden until it's used: it shows while the
+    pointer is over that widget or the content scrolls, and only when there
+    is something to scroll. It hides again shortly after."""
+
+    HIDE_MS = 1200
+
+    def __init__(self, master, target, orient='vertical', width=10, **kw):
+        super().__init__(master, orient=orient, width=width, **kw)
+        self.target = target
+        self.orient = orient
+        self._range = (0.0, 1.0)
+        self._shown = False
+        self._job = None
+        self._inside = False
+        for w in (target, self):
+            w.bind('<Enter>', self._enter, add='+')
+            w.bind('<Leave>', self._leave, add='+')
+        self.bind('<ButtonPress-1>', lambda e: self._cancel(), add='+')
+
+    def needed(self):
+        lo, hi = self._range
+        return lo > 0.0 or hi < 1.0
+
+    def set(self, first, last):
+        new = (float(first), float(last))
+        moved = new != self._range
+        self._range = new
+        super().set(first, last)
+        if not self.needed():
+            self._hide()
+        elif moved and self._shown is False and self._inside:
+            self._show()
+        elif moved and self._shown:
+            self._later()
+
+    def _enter(self, e=None):
+        self._inside = True
+        self._cancel()
+        if self.needed():
+            self._show()
+
+    def _leave(self, e=None):
+        self._inside = False
+        self._later()
+
+    def _show(self):
+        if self._shown or not self.target.winfo_exists():
+            return
+        if self.orient == 'vertical':
+            self.place(in_=self.target, relx=1.0, rely=0.0, relheight=1.0,
+                       anchor='ne')
+        else:
+            self.place(in_=self.target, relx=0.0, rely=1.0, relwidth=1.0,
+                       anchor='sw')
+        self.lift()
+        self._shown = True
+
+    def _hide(self):
+        self._cancel()
+        if self._shown:
+            self.place_forget()
+            self._shown = False
+
+    def _cancel(self):
+        if self._job is not None:
+            try:
+                self.after_cancel(self._job)
+            except tk.TclError:
+                pass
+            self._job = None
+
+    def _later(self):
+        self._cancel()
+        try:
+            self._job = self.after(self.HIDE_MS, self._timeout)
+        except tk.TclError:
+            pass
+
+    def _timeout(self):
+        self._job = None
+        try:
+            px, py = self.winfo_pointerxy()
+            over = self.winfo_containing(px, py)
+        except (tk.TclError, KeyError):
+            over = None
+        if over is self or (self._inside and self.needed()):
+            self._later()                       # still in use
+        else:
+            self._hide()
 
 
 def fx_name(t):
@@ -414,10 +510,9 @@ class Chooser(tk.Toplevel):
                              selectforeground=LCD_CURSOR, activestyle='none',
                              highlightthickness=1, highlightcolor=LCD_BOX,
                              relief='flat', width=44, height=16)
-        sb = tk.Scrollbar(body, command=self.lb.yview)
+        sb = AutoScrollbar(body, self.lb, command=self.lb.yview)
         self.lb.configure(yscrollcommand=sb.set)
         self.lb.pack(side='left', fill='both', expand=True)
-        sb.pack(side='left', fill='y')
         tk.Label(self, text='Enter / double-click = select    Esc = cancel',
                  bg=LCD_TAB, fg=LCD_DIM, font=F_LCD_S).pack(fill='x')
         self.lb.bind('<Double-Button-1>', lambda e: self.ok())
@@ -696,10 +791,9 @@ class BatchImportDialog(_Dialog):
         wrap = tk.Frame(self, bg=LCD_BG)
         wrap.pack(fill='both', expand=True, padx=12, pady=(0, 6))
         self.canvas = tk.Canvas(wrap, bg=LCD_BG, highlightthickness=0)
-        sb = tk.Scrollbar(wrap, command=self.canvas.yview)
-        self.canvas.configure(yscrollcommand=sb.set)
-        sb.pack(side='right', fill='y')
         self.canvas.pack(side='left', fill='both', expand=True)
+        sb = AutoScrollbar(wrap, self.canvas, command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=sb.set)
         self.inner = tk.Frame(self.canvas, bg=LCD_BG)
         self.canvas.create_window(0, 0, window=self.inner, anchor='nw')
         self.inner.bind('<Configure>', lambda e: self.canvas.configure(
@@ -1013,9 +1107,8 @@ class ParamList(tk.Frame):
             canvas.configure(height=need)
         self._scrollable = height is not None and need > height
         if self._scrollable:
-            sb = tk.Scrollbar(self, command=canvas.yview, width=8)
+            sb = AutoScrollbar(self, canvas, command=canvas.yview, width=8)
             canvas.configure(yscrollcommand=sb.set)
-            sb.pack(side='right', fill='y')
         for w in (canvas, self.inner):
             self._bind_scroll(w)
         self.paint()
@@ -1208,10 +1301,9 @@ class LcdList(tk.Frame):
                              highlightthickness=1, highlightbackground=LCD_BOX,
                              highlightcolor=LCD_BOX, relief='flat',
                              height=height, exportselection=False)
-        sb = tk.Scrollbar(self, command=self.lb.yview, width=8)
+        sb = AutoScrollbar(self, self.lb, command=self.lb.yview, width=8)
         self.lb.configure(yscrollcommand=sb.set)
         self.lb.pack(side='left', fill='both', expand=True)
-        sb.pack(side='left', fill='y')
         for _raw, lab in items:
             self.lb.insert('end', lab)
         self.show(current)
@@ -2413,10 +2505,9 @@ class _List(tk.Frame):
                              highlightthickness=1, highlightbackground=LCD_BOX,
                              relief='flat', exportselection=False,
                              height=height)
-        sb = tk.Scrollbar(box, command=self.lb.yview, width=8)
+        sb = AutoScrollbar(box, self.lb, command=self.lb.yview, width=8)
         self.lb.configure(yscrollcommand=sb.set)
         self.lb.pack(side='left', fill='both', expand=True)
-        sb.pack(side='left', fill='y')
         self.items = []
 
     def set_items(self, items, hot=()):
@@ -2928,13 +3019,12 @@ class InspectorPanel(tk.Frame):
         wrap.pack(fill='both', expand=True)
         self.canvas = tk.Canvas(wrap, bg=PANEL_BG, highlightthickness=0,
                                 height=40)
-        sy = tk.Scrollbar(wrap, command=self.canvas.yview, width=10)
-        sx = tk.Scrollbar(wrap, command=self.canvas.xview, width=10,
-                          orient='horizontal')
-        self.canvas.configure(yscrollcommand=sy.set, xscrollcommand=sx.set)
         self.canvas.grid(row=0, column=0, sticky='nsew')
-        sy.grid(row=0, column=1, sticky='ns')
-        sx.grid(row=1, column=0, sticky='ew')
+        sy = AutoScrollbar(wrap, self.canvas, command=self.canvas.yview,
+                           width=10)
+        sx = AutoScrollbar(wrap, self.canvas, command=self.canvas.xview,
+                           width=10, orient='horizontal')
+        self.canvas.configure(yscrollcommand=sy.set, xscrollcommand=sx.set)
         wrap.rowconfigure(0, weight=1)
         wrap.columnconfigure(0, weight=1)
         _wheel_scroll(self.canvas)
@@ -3536,12 +3626,11 @@ class App(tk.Tk):
         c = tk.Canvas(box, width=WIN_W, height=UNIT_H, bg=BODY,
                       highlightthickness=0,
                       scrollregion=(0, 0, WIN_W, UNIT_H))
-        sy = tk.Scrollbar(box, command=c.yview, width=12)
-        sx = tk.Scrollbar(box, command=c.xview, width=12, orient='horizontal')
-        c.configure(yscrollcommand=sy.set, xscrollcommand=sx.set)
         c.grid(row=0, column=0, sticky='nsew')
-        sy.grid(row=0, column=1, sticky='ns')
-        sx.grid(row=1, column=0, sticky='ew')
+        sy = AutoScrollbar(box, c, command=c.yview, width=12)
+        sx = AutoScrollbar(box, c, command=c.xview, width=12,
+                           orient='horizontal')
+        c.configure(yscrollcommand=sy.set, xscrollcommand=sx.set)
         box.rowconfigure(0, weight=1)
         box.columnconfigure(0, weight=1)
         _wheel_scroll(c)
@@ -3576,13 +3665,13 @@ class App(tk.Tk):
         c.create_rectangle(x0, y0, x1, y1, fill='#2b1a1c', outline='#0b0b0c',
                            width=2, tags=tag)
         cx = (x0 + x1) / 2.0
-        c.create_text(cx, (y0 + y1) / 2.0 - 3, text='■  STOP ALL',
-                      fill='#f0f0f3', font=(FONT, 13, 'bold'), tags=tag)
-        self.stop_led = c.create_rectangle(cx - 60, y1 - 9, cx + 60, y1 - 4,
+        c.create_text(cx, (y0 + y1) / 2.0 - 4, text='■  STOP ALL',
+                      fill='#f0f0f3', font=(FONT, 12, 'bold'), tags=tag)
+        self.stop_led = c.create_rectangle(cx - 36, y1 - 9, cx + 36, y1 - 4,
                                            fill=LED_OFF, outline='',
                                            tags=tag)
-        c.create_text(x1 - 8, y0 + 8, anchor='ne', text='Space',
-                      fill='#8a6a6e', font=(FONT, 8, 'bold'), tags=tag)
+        c.create_text(x1 - 6, y1 - 3, anchor='se', text='Space',
+                      fill='#8a6a6e', font=(FONT, 7, 'bold'), tags=tag)
         c.tag_bind(tag, '<Button-1>', lambda e: self.stop_all())
         c.tag_bind(tag, '<Enter>', lambda e: c.configure(cursor='hand2'))
         c.tag_bind(tag, '<Leave>', lambda e: c.configure(cursor=''))
@@ -3852,12 +3941,25 @@ class App(tk.Tk):
             if self.bank:
                 num = self.pad_inst_number(p)
                 name = self.bank.inst_label(num)
-                c.create_text(cx, (y0 + y1) / 2.0 - (2 if small else 0),
-                              text=name, width=(x1 - x0) - 20,
+                tx, tw = cx, (x1 - x0) - 20
+                if p >= 10:              # A-D, pedal: name beside the label
+                    if num == 0:
+                        name = 'OFF'
+                    lab_w = self._label_w(label) + 16
+                    tx = (x0 + lab_w + x1) / 2.0
+                    tw = x1 - x0 - lab_w - 8
+                c.create_text(tx, (y0 + y1) / 2.0 - (2 if small else 0),
+                              text=name, width=tw,
                               fill='#7d7d84' if num == 0 else '#f0f0f3',
                               font=F_PAD_TXT if small else (FONT, 12, 'bold'),
                               justify='center', tags=tag)
         c.tag_raise('pads')
+
+    def _label_w(self, text):
+        import tkinter.font as tkfont
+        if not hasattr(self, '_pad_font'):
+            self._pad_font = tkfont.Font(font=F_PAD_NUM)
+        return self._pad_font.measure(text)
 
     def click_pad(self, p, event=None):
         if self.bank is None:

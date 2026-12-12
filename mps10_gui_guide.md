@@ -251,8 +251,10 @@ bar, or Shift + mouse wheel) to reach the sections that don't fit.
 
 **Resizing.** The window can be any size. Drag the dark dividers between
 the library, the unit and the inspector to give each more or less room.
-When the unit doesn't fit, it gets scroll bars (the mouse wheel scrolls it
-too).
+When the unit doesn't fit, it scrolls (mouse wheel, or Shift + wheel
+sideways). Scroll bars stay hidden until they're used: they appear while
+the pointer is over something that can scroll, and fade out again after a
+moment.
 
 **View** menu: show or hide either panel (remembered).
 
