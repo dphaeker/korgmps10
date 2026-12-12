@@ -100,6 +100,40 @@ class TestUsb(UsbCase):
                                                      '9999.WAV')))
         self.assertFalse(os.path.exists(os.path.join(dest, '._junk')))
 
+    def test_interrupted_export_leaves_nothing_half_written(self):
+        dest = U.export(self.bank, self.drive, 'User06')
+        before = sorted(os.listdir(dest))
+        top = os.path.join(self.drive, 'MPS_10')
+
+        def boom(done, total):
+            raise RuntimeError('dialog closed')
+        with self.assertRaises(RuntimeError):
+            U.export(self.bank, self.drive, 'User06', boom)
+        self.assertEqual(sorted(os.listdir(dest)), before)   # old one kept
+        self.assertEqual(U.verify(dest, self.bank), [])
+        with self.assertRaises(U.Cancelled):
+            U.export(self.bank, self.drive, 'User07', lambda d, t: False)
+        self.assertFalse(os.path.exists(U.bank_dir(self.drive, 'User07')))
+        self.assertEqual([d for d in os.listdir(top) if d.startswith('.')],
+                         [])
+
+    def test_verify_finds_broken_exports(self):
+        dest = U.export(self.bank, self.drive, 'User08')
+        self.assertEqual(U.verify(dest, self.bank), [])
+        wavs = [rel for _s, rel in U.bank_files(self.bank)
+                if rel.upper().endswith('.WAV')]
+        os.remove(os.path.join(dest, wavs[0]))
+        path = os.path.join(dest, 'user_kit.dat')
+        with open(path, 'r+b') as fh:
+            fh.seek(0x400)
+            b = fh.read(1)
+            fh.seek(0x400)
+            fh.write(bytes([b[0] ^ 0xFF]))
+        problems = U.verify(dest, self.bank)
+        self.assertIn('missing %s' % wavs[0], problems)
+        self.assertIn('user_kit.dat: wrong checksum', problems)
+        self.assertEqual(U.main(['x', 'verify', dest]), 1)
+
     def test_export_keeps_empty_folders(self):
         os.makedirs(os.path.join(self.dir, 'EXTRA', 'EMPTY'))
         dest = U.export(self.bank, self.drive, 'User04')

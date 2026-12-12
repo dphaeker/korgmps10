@@ -186,11 +186,21 @@ def _clean_mac_files(top):
     return n
 
 
+class Cancelled(Exception):
+    """The export was stopped; nothing was left on the drive."""
+
+
 def export(bank, root, name, progress=None):
     """Write the bank (its current, possibly unsaved, state) to
     <root>/MPS_10/ALL_DATA2/<name>/ with fresh checksums. An existing
     folder of that name is replaced. *progress(done, total)* is called as
-    files are copied. Returns the destination folder."""
+    files are copied; if it returns False the export stops.
+
+    Everything is written to a hidden work folder first and checked, and
+    only a complete bank is moved into ALL_DATA2. A half-written bank makes
+    the MPS-10's import fail, and a failed import wipes its user memory, so
+    an interrupted export must never leave one behind. Returns the
+    destination folder."""
     name = clean_bank_name(name)
     if not name:
         raise ValueError('The bank needs a name.')
@@ -199,33 +209,91 @@ def export(bank, root, name, progress=None):
     dest = bank_dir(root, name)
     if os.path.abspath(dest) == os.path.abspath(bank.path):
         raise ValueError('That is the bank you are editing; use WRITE.')
-    if os.path.isdir(dest):
-        shutil.rmtree(dest)
-    os.makedirs(dest)
-    for sub in ('SAMPLE', 'LOOPER', 'UTILITY2'):      # as the device makes
-        os.makedirs(os.path.join(root, DEVICE_DIR, sub), exist_ok=True)
-    files = bank_files(bank)
-    total = len(files)
-    for i, (src, rel) in enumerate(files):
-        dst = os.path.join(dest, rel)
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        shutil.copyfile(src, dst)              # data only: no Mac metadata
-        if progress and (i % 10 == 0 or i == total - 1):
-            progress(i + 1, total)
-    for rel in bank_subdirs(bank):              # empty folders too
-        os.makedirs(os.path.join(dest, rel), exist_ok=True)
-    os.makedirs(os.path.join(dest, S.sample_subdir()), exist_ok=True)
-    MBK.ensure_device_dirs(dest)                # LOOPER/TRACK, SAMPLE
-    for kind, buf in bank.buf.items():
-        if buf is None:
-            continue
-        out = bytearray(buf)
-        F.device_fixups(kind, out)
-        F.recompute_checksum(out)
-        with open(os.path.join(dest, bank.FILES[kind]), 'wb') as fh:
-            fh.write(out)
+    work = os.path.join(root, DEVICE_DIR, '.export_' + name)
+    old = os.path.join(root, DEVICE_DIR, '.replaced_' + name)
+    for d in (work, old):
+        if os.path.isdir(d):
+            shutil.rmtree(d)
+    os.makedirs(work)
+    try:
+        for sub in ('SAMPLE', 'LOOPER', 'UTILITY2', ALL_DATA):
+            os.makedirs(os.path.join(root, DEVICE_DIR, sub), exist_ok=True)
+        files = bank_files(bank)
+        total = len(files)
+        for i, (src, rel) in enumerate(files):
+            dst = os.path.join(work, rel)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copyfile(src, dst)              # data only: no Mac metadata
+            if progress and (i % 10 == 0 or i == total - 1):
+                if progress(i + 1, total) is False:
+                    raise Cancelled('Export stopped; nothing was written.')
+        for rel in bank_subdirs(bank):              # empty folders too
+            os.makedirs(os.path.join(work, rel), exist_ok=True)
+        os.makedirs(os.path.join(work, S.sample_subdir()), exist_ok=True)
+        MBK.ensure_device_dirs(work)                # LOOPER/TRACK, SAMPLE
+        for kind, buf in bank.buf.items():
+            if buf is None:
+                continue
+            out = bytearray(buf)
+            F.device_fixups(kind, out)
+            F.recompute_checksum(out)
+            with open(os.path.join(work, bank.FILES[kind]), 'wb') as fh:
+                fh.write(out)
+        _clean_mac_files(work)
+        problems = verify(work, bank)
+        if problems:
+            raise ValueError('The exported copy did not check out, so it was '
+                             'not put on the drive:\n' + '\n'.join(problems))
+        if os.path.isdir(dest):
+            os.rename(dest, old)
+        os.rename(work, dest)
+    except BaseException:
+        shutil.rmtree(work, ignore_errors=True)
+        if os.path.isdir(old) and not os.path.isdir(dest):
+            os.rename(old, dest)                    # put the old one back
+        raise
+    shutil.rmtree(old, ignore_errors=True)
     _clean_mac_files(os.path.join(root, DEVICE_DIR))
     return dest
+
+
+def verify(folder, bank=None):
+    """Problems that would make the MPS-10's import fail: missing or
+    wrongly checksummed .dat files, missing LOOPER/TRACK, Mac metadata
+    files. With *bank*, every file of the bank (WAVs and all) must also be
+    there at the same size.
+    [] when the folder looks complete."""
+    out = []
+    for kind, fn in sorted(MBK.Bank.FILES.items()):
+        path = os.path.join(folder, fn)
+        if not os.path.exists(path):
+            if bank is None or bank.buf.get(kind) is not None:
+                out.append('missing %s' % fn)
+            continue
+        with open(path, 'rb') as fh:
+            data = fh.read()
+        if not F.verify_checksum(data):
+            out.append('%s: wrong checksum' % fn)
+    if not os.path.isdir(os.path.join(folder, 'LOOPER', 'TRACK')):
+        out.append('missing LOOPER/TRACK folder')
+    if bank is not None:
+        for src, rel in bank_files(bank):
+            if rel.lower().endswith('.dat'):
+                continue
+            dst = os.path.join(folder, rel)
+            if not os.path.exists(dst):
+                out.append('missing %s' % rel)
+            elif os.path.getsize(dst) != os.path.getsize(src):
+                out.append('%s is %d bytes, should be %d' % (
+                    rel, os.path.getsize(dst), os.path.getsize(src)))
+            if len(out) > 20:
+                out.append('...')
+                break
+    for root, dirs, files in os.walk(folder):
+        for fn in files:
+            if fn == '.DS_Store' or fn.startswith('._'):
+                out.append('Mac file %s' % os.path.join(root, fn))
+    return out
 
 
 def human(n):
@@ -236,3 +304,21 @@ def human(n):
             return ('%d %s' % (n, unit)) if unit == 'bytes' else \
                 ('%.1f %s' % (n, unit))
         n /= 1024.0
+
+
+def main(argv):
+    """python3 utilities/mps10_usb.py verify <exported bank> [<source bank>]"""
+    if len(argv) < 3 or argv[1] != 'verify':
+        print(main.__doc__)
+        return 2
+    bank = MBK.Bank(argv[3], backup_on_load=False) if len(argv) > 3 else None
+    problems = verify(argv[2], bank)
+    for p in problems:
+        print('PROBLEM:', p)
+    print('OK: looks complete' if not problems else
+          '%d problem(s): do not import this on the MPS-10' % len(problems))
+    return 1 if problems else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))
