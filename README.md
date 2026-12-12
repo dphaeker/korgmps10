@@ -144,6 +144,11 @@ and a Mac or Windows computer. Set aside half an hour the first time.
      reads an Ableton (.adg), Logic Sampler (.exs), Kontakt (.nki) or
      Battery 4 (.nbkt) preset; **File > Import Logic Drum Machine Designer
      .patch...** picks a .patch folder.
+     The import dialog's **Balance levels** option (on by default) raises
+     quiet drums such as hi-hats, which sample packs record far below the
+     kick, with one gain per INST on the imported WAV copies. For kits
+     already in the bank use **Edit > Balance levels of this kit** or
+     right-click kits in the left-hand list.
    - Right-click something in the left-hand lists to delete it.
 4. Press **WRITE** (or Ctrl+S / Cmd+S) to save. The editor makes a backup
    first every time.

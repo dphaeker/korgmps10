@@ -365,6 +365,7 @@ class BlockMixin(object):
             return on
         self.label_next('OSC2 %s' % ('on' if on else 'off'))
         buf[o] = 1 if on else 0
+        self._osc1_floor(ii, on)
         self.bank.mark_dirty('instrument')
         if not on and self.osc == 1 and ii == self.inst_idx:
             self.osc = 0
@@ -375,6 +376,39 @@ class BlockMixin(object):
             buf, 'instrument', ii), 'ON' if on else 'OFF (its blocks are '
             'kept; turn it on to get them back)'))
         return on
+
+    def _osc1_floor(self, ii, osc2_on):
+        """An import that splits layers over OSC1 and OSC2 starts OSC1 at a
+        high velocity. With OSC2 off, OSC1's lowest layer must start at 1 or
+        soft hits are silent; with OSC2 back on, it starts again just above
+        OSC2's top layer."""
+        buf = self.bank.buf['instrument']
+        rec = F.record_offset('instrument', ii)
+
+        def bottoms(ob):
+            b = rec + ob + 20
+            out = []
+            for li in range(8):
+                if not buf[b + 8 * li]:
+                    break
+                out.append(b + 8 * li)
+            return out
+        one = bottoms(F.OSC1_BASE)
+        if not one:
+            return
+        low = one[-1]
+        if not osc2_on:
+            buf[low] = 1
+            return
+        two = bottoms(F.OSC2_BASE)
+        if buf[low] != 1 or not two:
+            return
+        top = buf[two[0]]
+        step = (top - buf[two[1]]) if len(two) > 1 else \
+            max(1, 127 // (len(one) + len(two)))
+        above = buf[one[-2]] if len(one) > 1 else 128
+        if top + step < above:
+            buf[low] = top + step
 
     def osc2_menu(self, e):
         if self.inst_idx is None:

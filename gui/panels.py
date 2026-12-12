@@ -303,6 +303,8 @@ class LibraryPanel(tk.Frame):
         if kind == 'kit':
             m.add_command(label='Cut kit (to move it)',
                           command=lambda: app.cut_kits([raw]))
+            m.add_command(label='Balance levels (raise quiet hi-hats...)',
+                          command=lambda: app.balance_kits([raw]))
         can = app.paste_label()
         m.add_command(label=can or 'Paste', command=app.paste,
                       state='normal' if can else 'disabled')
@@ -332,6 +334,9 @@ class LibraryPanel(tk.Frame):
         can = app.paste_label()
         m.add_command(label=can or 'Paste', command=app.paste,
                       state='normal' if can else 'disabled')
+        m.add_separator()
+        m.add_command(label='Balance levels of %d kits' % len(ks),
+                      command=lambda: app.balance_kits(ks))
         m.add_separator()
         m.add_command(label='Delete %d kits (reset to Init Kit)...' % len(ks),
                       command=lambda: app.delete_kits(ks))

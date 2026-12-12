@@ -98,7 +98,10 @@ def read_adg(path, search_root=None):
     for br in root.iter('DrumBranchPreset'):
         names = [e.get('Value') for e in br.iter('Name') if e.get('Value')]
         name = (names[0] if names else 'PAD').strip()
-        note = _val(br, './/ReceivingNote', 0, int)
+        # Live stores a Drum Rack pad's note as 128 - MIDI note (C1 = 36
+        # is saved as 92)
+        note = _val(br, './/ReceivingNote', None, int)
+        note = 128 - note if note else 0
         choke = _val(br, './/ChokeGroup', 0, int)
         mixer = br.find('.//AudioBranchMixerDevice')
         vol = _val(mixer, './/Volume/Manual', 1.0, float) \

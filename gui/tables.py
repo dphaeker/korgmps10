@@ -372,6 +372,8 @@ class KitSpec(TableSpec):
             acts.append(('Compare with...', lambda: CompareWindow(
                 app, 'kit', ids[0], None)))
         acts += [None,
+                 ('Balance levels (raise quiet hi-hats...)',
+                  lambda: app.balance_kits(ids)),
                  ('Save layout as a kit template...',
                   lambda: app.save_kit_template(ids[0])),
                  ('Arrange by kit template', [

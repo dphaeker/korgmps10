@@ -6,6 +6,7 @@ import os
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
+import mps10_balance as BAL
 import mps10_fields as F2
 import mps10_format as F
 import mps10_import as MI
@@ -215,6 +216,7 @@ class BatchImportDialog(_Dialog):
         self.osc2 = tk.BooleanVar(value=True)
         self.cat = tk.StringVar(value=MI.short_name(base, 24))
         self.kits = tk.BooleanVar(value=True)
+        self.balance = tk.BooleanVar(value=True)
         self.kit_name = tk.StringVar(value=MI.short_name(base, 21))
         self.rows = []
         self.info = tk.Label(self, text='', bg=LCD_BG, fg=LCD_DIM,
@@ -228,6 +230,10 @@ class BatchImportDialog(_Dialog):
         self.entry(r, self.cat, 24)
         self.check(r, 'Make kits named', self.kits, self.update_pads)
         self.entry(r, self.kit_name, 21)
+        r = self.row()
+        self.check(r, 'Balance levels: raise quiet drums like hi-hats (one '
+                   'gain per INST, changes only the imported copies)',
+                   self.balance)
         r = self.row()
         for text, cmd in (('All', lambda: self.tick(True)),
                           ('None', lambda: self.tick(False)),
@@ -376,6 +382,15 @@ class BatchImportDialog(_Dialog):
                 ii = MI.apply_plan(bank, p, icat, scat, cache, report)
                 made.append((ii, p.source))
                 made_plans.append((ii, p))
+            if self.balance.get() and made:
+                self.status.configure(text='Balancing levels...')
+                self.update()
+                bal = BAL.plan(bank, [ii for ii, _s in made],
+                               only=bank.new_wavs)
+                BAL.apply(bal)
+                if bal:
+                    report.insert(0, 'Balanced levels: ' + ', '.join(
+                        BAL.describe(bank, bal)))
             kits = []
             if self.kits.get() and made:
                 modes = pv = None

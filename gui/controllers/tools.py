@@ -14,6 +14,7 @@ import mps10_fields as F2
 import mps10_format as F
 import mps10_import as MI
 import mps10_undo as UN
+import mps10_balance as BAL
 import mps10_wavtools as WT
 
 from ..tables import TablesWindow
@@ -75,6 +76,8 @@ class ToolsMixin(object):
                     WT.fade_in(path, arg * rate / 1000.0)
                 elif how == 'fade_out':
                     WT.fade_out(path, arg * rate / 1000.0)
+                elif how == 'gain':                 # arg: {sample: dB}
+                    WT.gain(path, arg[si])
                 elif how == 'crop':
                     first, last = arg
                     o = F.record_offset('sample', si)
@@ -102,13 +105,52 @@ class ToolsMixin(object):
         if hasattr(self.bank, 'build_wav_map'):
             self.bank.build_wav_map()
         word = {'normalize': 'Normalize', 'fade_in': 'Fade in',
-                'fade_out': 'Fade out', 'crop': 'Crop'}[how]
+                'fade_out': 'Fade out', 'crop': 'Crop',
+                'gain': 'Balance levels of'}[how]
         self.commit('%s %d sample%s' % (word, done, '' if done == 1 else 's'),
                     moves=moves, saved=crop_saved)
         self.flash('%s: %d sample%s%s' % (word, done, '' if done == 1 else
                                           's', ' (%s)' % err if err else ''))
         self.after_param_change(None, rebuild=True)
         return done
+
+    def balance_kits(self, ks=None):
+        """Raise the quiet drums (hi-hats, rides...) of kits *ks* (default:
+        the current kit) by changing their WAVs, one gain per INST, and
+        make INSTs whose soft hits are silent play from velocity 1."""
+        if self.bank is None or not self.bank.is_loaded('instrument'):
+            return None
+        ks = [self.kit_idx] if ks is None else list(ks)
+        insts = []
+        for k in ks:
+            insts += [ii for ii in BAL.kit_insts(self.bank, k)
+                      if ii not in insts]
+        try:
+            plan = BAL.plan(self.bank, insts)
+        except (OSError, ValueError, EOFError) as e:
+            return self.flash('Balance levels: %s' % e)
+        fixes = BAL.soft_hit_fixes(self.bank, insts)
+        buf = self.bank.buf['instrument']
+        for off, _v in fixes:
+            buf[off] = 1
+        if fixes:
+            self.bank.mark_dirty('instrument')
+        gains = {si: g for g, samples in plan.values() for si in samples}
+        if gains:
+            self.wav_edit(sorted(gains), 'gain', gains)
+        elif fixes:
+            self.label_next('Fix silent soft hits')
+            self.commit()
+            self.after_param_change(None, rebuild=True)
+        lines = BAL.describe(self.bank, plan)
+        msg = ('Raised %d INST%s: %s' % (len(lines), '' if len(lines) == 1
+                                          else 's', ', '.join(lines))
+               if lines else 'Levels already balanced')
+        if fixes:
+            msg += '; %d INST%s now play soft hits' % (
+                len(fixes), '' if len(fixes) == 1 else 's')
+        self.flash(msg + '.')
+        return plan
 
     def _osc_bases(self, ii):
         o = F.record_offset('instrument', ii)

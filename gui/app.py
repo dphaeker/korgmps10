@@ -200,6 +200,9 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
                        accelerator='%s+C' % acc)
         em.add_command(label='Paste', command=self.paste,
                        accelerator='%s+V' % acc)
+        em.add_separator()
+        em.add_command(label='Balance levels of this kit (raise quiet '
+                       'hi-hats...)', command=lambda: self.balance_kits())
         mb.add_cascade(label='Edit', menu=em)
         self.edit_menu = em
 
