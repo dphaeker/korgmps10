@@ -76,9 +76,9 @@ class LibraryPanel(tk.Frame):
         self.lists = {'kit': self.kits, 'inst': self.insts,
                       'sample': self.samples, 'file': self.filelist}
         for l in self.lists.values():
-            l.keep_multi = l in (self.samples, self.filelist)
+            l.keep_multi = l in (self.kits, self.samples, self.filelist)
         for kind, l in self.lists.items():
-            if kind in ('sample', 'file'):           # Shift / Cmd-click: several
+            if kind in ('kit', 'sample', 'file'):    # Shift / Cmd-click: several
                 l.lb.configure(selectmode='extended')
             l.lb.bind('<<ListboxSelect>>', lambda e, k=kind: self.picked(k))
             if kind == 'sample':
@@ -279,13 +279,15 @@ class LibraryPanel(tk.Frame):
         i = lb.nearest(e.y)
         if i < 0 or i >= lb.size():
             return 'break'
-        if not (kind == 'sample' and i in lb.curselection()):
+        if not (kind in ('kit', 'sample') and i in lb.curselection()):
             lb.selection_clear(0, 'end')
             lb.selection_set(i)
         lb.activate(i)
         raw = self.lists[kind].items[i][0]
         if kind == 'sample' and len(lb.curselection()) > 1:
             return self._multi_sample_menu(e)
+        if kind == 'kit' and len(lb.curselection()) > 1:
+            return self._multi_kit_menu(e)
         m = tk.Menu(self, tearoff=0)
         word = {'kit': 'kit', 'inst': 'INST', 'sample': 'sample'}[kind]
         m.add_command(label='Go to this %s' % word,
@@ -297,6 +299,9 @@ class LibraryPanel(tk.Frame):
         app.focus_area = 'lib:' + kind
         m.add_separator()
         m.add_command(label='Copy %s' % word, command=app.copy)
+        if kind == 'kit':
+            m.add_command(label='Cut kit (to move it)',
+                          command=lambda: app.cut_kits([raw]))
         can = app.paste_label()
         m.add_command(label=can or 'Paste', command=app.paste,
                       state='normal' if can else 'disabled')
@@ -305,6 +310,30 @@ class LibraryPanel(tk.Frame):
                              'inst': 'Delete INST...',
                              'sample': 'Delete sample...'}[kind],
                       command=lambda: self.app.delete_item(kind, raw))
+        self._ctx = m
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+        return 'break'
+
+    def _multi_kit_menu(self, e):
+        """Right-click on a group of picked kits."""
+        app = self.app
+        app.focus_area = 'lib:kit'
+        ks = self.lists['kit'].selected_all()
+        m = tk.Menu(self, tearoff=0)
+        m.add_command(label='%d kits picked' % len(ks), state='disabled')
+        m.add_separator()
+        m.add_command(label='Copy %d kits' % len(ks), command=app.copy)
+        m.add_command(label='Cut %d kits (to move them)' % len(ks),
+                      command=lambda: app.cut_kits(ks))
+        can = app.paste_label()
+        m.add_command(label=can or 'Paste', command=app.paste,
+                      state='normal' if can else 'disabled')
+        m.add_separator()
+        m.add_command(label='Delete %d kits (reset to Init Kit)...' % len(ks),
+                      command=lambda: app.delete_kits(ks))
         self._ctx = m
         try:
             m.tk_popup(e.x_root, e.y_root)

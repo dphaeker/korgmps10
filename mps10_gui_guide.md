@@ -245,6 +245,11 @@ new value (for all picked rows). **From folder...** fills the INST's layers
 from a folder of velocity WAVs (V1..V11 folders or names, `_a`/`_b` round
 robins), fitted into the 8 blocks.
 
+**Several kits at once.** Shift / Cmd-click kits in the library's KITS
+list, then right-click: Copy, Cut (to move them), Paste (into the picked
+slot and the ones after it), or Delete (reset to Init Kit). Cmd-C / Cmd-V
+work too. A move resets the old slots; each action is one undo step.
+
 ### Tables, defaults and batch tools
 
 **Tables** (View > Tables…, Cmd/Ctrl-T) shows four tabs: Kits, INSTs,

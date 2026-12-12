@@ -16,14 +16,12 @@ from ..widgets import Chooser
 class PadMixin(object):
     """The 15 pads: drawing, clicking, on / off, choosing their INST."""
 
-
     # ---- pads ------------------------------------------------------------
     def pad_inst_number(self, p):
         if self.bank is None or not self.bank.is_loaded('kit'):
             return 0
         o = F.record_offset('kit', self.kit_idx) + 640 + 16 * p
         return F.get_field(self.bank.buf['kit'], o, 'u16')
-
 
     def _user_inst_repeat(self, ii):
         buf = self.bank.buf.get('instrument')
@@ -33,7 +31,6 @@ class PadMixin(object):
         return buf[o + F.OSC1_BASE + 1] == 2 or \
             (buf[o + 27] and buf[o + F.OSC2_BASE + 1] == 2)
 
-
     def pad_led(self, p):
         num = self.pad_inst_number(p)
         kind = Bank.inst_kind(num)
@@ -42,7 +39,6 @@ class PadMixin(object):
         if kind == 'user' and self._user_inst_repeat(num - F.INST_USER_BASE):
             return CYAN
         return MAGENTA
-
 
     def pad_sound_type(self, p):
         num = self.pad_inst_number(p)
@@ -54,11 +50,9 @@ class PadMixin(object):
                 num - F.INST_USER_BASE) else '■ One Shot') + '  (user INST)'
         return '■ %s INST' % kind.capitalize()
 
-
     def redraw_pads(self):
         self.midi_schedule()
         self._redraw_pads()
-
 
     def _redraw_pads(self):
         c = self.unit
@@ -118,13 +112,11 @@ class PadMixin(object):
                               font=fnt, justify='center', tags=tag)
         c.tag_raise('pads')
 
-
     def _label_w(self, text):
         import tkinter.font as tkfont
         if not hasattr(self, '_pad_font'):
             self._pad_font = tkfont.Font(font=F_PAD_NUM)
         return self._pad_font.measure(text)
-
 
     def click_pad(self, p, event=None):
         if self.bank is None:
@@ -157,7 +149,6 @@ class PadMixin(object):
         self.render_lcd()
         self.play_pad(p, vel)
 
-
     def pad_to_inst(self, p):
         if self.bank is None:
             return
@@ -168,24 +159,20 @@ class PadMixin(object):
         self.redraw_pads()
         self.render_lcd()
 
-
     def _follow_pad(self):
         num = self.pad_inst_number(self.pad_idx)
         if Bank.inst_kind(num) == 'user':
             self.inst_idx = num - F.INST_USER_BASE
             self.layer = self.block = 0
 
-
     def select_pad_silent(self, p):
         self.pad_idx = p
         self.redraw_pads()
-
 
     def select_pad_follow(self, p):
         self.pad_idx = p
         self._follow_pad()
         self.redraw_pads()
-
 
     def assign_inst_to_pad(self):
         if self.inst_idx is None:
@@ -196,7 +183,6 @@ class PadMixin(object):
                     F.INST_USER_BASE + self.inst_idx)
         self.bank.mark_dirty('kit')
         self.after_param_change(None, rebuild=True)
-
 
     # ---- pad on / off ----------------------------------------------------
     def set_pad_inst(self, p, num, label=None):
@@ -221,14 +207,12 @@ class PadMixin(object):
                    % (PAD_LONG[p], self.bank.inst_label(num)))
         self.after_param_change(None, rebuild=True)
 
-
     def _inst_ok(self, num):
         kind = Bank.inst_kind(num)
         if kind == 'user':
             return F.is_valid(self.bank.buf['instrument'], 'instrument',
                               num - F.INST_USER_BASE)
         return kind != 'off'
-
 
     def pad_on_target(self, p):
         """INST an OFF pad gets when turned on: what it had before it was
@@ -240,7 +224,6 @@ class PadMixin(object):
                 and self._inst_ok(F.INST_USER_BASE + self.inst_idx):
             return F.INST_USER_BASE + self.inst_idx
         return None
-
 
     def toggle_pad(self, p=None):
         """Turn a pad OFF, or back on with the INST it had (or the INST
@@ -255,14 +238,12 @@ class PadMixin(object):
             return self.choose_pad_inst(p)
         self.set_pad_inst(p, num, 'Turn %s on' % PAD_LONG[p])
 
-
     def choose_pad_inst(self, p=None):
         if self.bank is None or not self.bank.is_loaded('kit'):
             return
         p = self.pad_idx if p is None else p
         Chooser(self, 'INST for %s' % PAD_LONG[p], self.inst_choices(),
                 self.pad_inst_number(p), lambda v: self.set_pad_inst(p, v))
-
 
     def pad_menu(self, p, e):
         if self.bank is None or not self.bank.is_loaded('kit'):
@@ -308,7 +289,6 @@ class PadMixin(object):
         finally:
             m.grab_release()
         return 'break'
-
 
     def edit_pad(self, p):
         self.pad_idx = p

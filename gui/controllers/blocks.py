@@ -18,11 +18,9 @@ from ..widgets import Chooser
 class BlockMixin(object):
     """Editing an INST's block layout: layers, round robins, several blocks at once, OSC2 on / off."""
 
-
     # ---- block layout: several blocks at once ---------------------------
     def _osc_base(self):
         return F.OSC1_BASE if self.osc == 0 else F.OSC2_BASE
-
 
     def layout_rows(self, inst=None, osc_base=None):
         inst = self.inst_idx if inst is None else inst
@@ -30,14 +28,12 @@ class BlockMixin(object):
             self.bank.buf['instrument'], F.record_offset('instrument', inst),
             self._osc_base() if osc_base is None else osc_base)
 
-
     @staticmethod
     def on_layers(rows):
         n = 0
         while n < 8 and rows[n]['velocity_bottom']:
             n += 1
         return n
-
 
     def current_cell(self):
         if self.inst_idx is None:
@@ -49,7 +45,6 @@ class BlockMixin(object):
                     return self.layer, c
         return None
 
-
     def target_cells(self):
         """The picked blocks, else the current one: [(layer, col)]."""
         rows = self.layout_rows()
@@ -59,7 +54,6 @@ class BlockMixin(object):
         if not sel:
             sel = {self.current_cell()} - {None}
         return sorted(sel)
-
 
     def edit_layout(self, label, fn, inst=None, osc_base=None):
         """Run fn(layers, spares) -> message on the OSC's layout and write
@@ -89,7 +83,6 @@ class BlockMixin(object):
         self.after_param_change(None, rebuild=True)
         return msg
 
-
     def remove_blocks(self, cells=None):
         if self.inst_idx is None:
             return
@@ -108,12 +101,10 @@ class BlockMixin(object):
                 if lost else '')
         self.edit_layout('Remove blocks', fn)
 
-
     def remove_layers(self, layers):
         rows = self.layout_rows()
         self.remove_blocks([(r, c) for r in layers
                             for c in range(len(rows[r]['cells']))])
-
 
     def _set_blocks(self, cells, label, write):
         rows = self.layout_rows()
@@ -125,7 +116,6 @@ class BlockMixin(object):
         self.bank.mark_dirty('instrument')
         self.after_param_change(None, rebuild=True)
 
-
     def set_blocks_level(self, v, cells=None):
         cells = cells or self.target_cells()
         v = clamp(int(v), 0, 100)
@@ -133,7 +123,6 @@ class BlockMixin(object):
                          lambda buf, o: buf.__setitem__(o + 4, v))
         self.flash('Level %d on %d block%s' % (v, len(cells),
                                               '' if len(cells) == 1 else 's'))
-
 
     def ask_blocks_level(self):
         cells = self.target_cells()
@@ -151,12 +140,10 @@ class BlockMixin(object):
         if v is not None:
             self.set_blocks_level(v, cells)
 
-
     def set_blocks_sample(self, num, cells=None):
         cells = cells or self.target_cells()
         self._set_blocks(cells, 'Set sample of %d blocks' % len(cells),
                          lambda buf, o: F.set_field(buf, o, 'u16', num))
-
 
     def choose_blocks_sample(self):
         cells = self.target_cells()
@@ -167,7 +154,6 @@ class BlockMixin(object):
             '' if one else 's', len(cells), '' if one else 's'),
             self.sample_choices(), None,
             lambda v: self.set_blocks_samples(v, cells), multi=True)
-
 
     def set_blocks_samples(self, nums, cells=None):
         """One sample: onto every picked block. Several: the first onto the
@@ -200,14 +186,12 @@ class BlockMixin(object):
                 ' (%d picked blocks left as they were)'
                 % (len(cells) - len(pairs))))
 
-
     def spread_velocities(self):
         def fn(layers, spares):
             LY.spread(layers)
             return 'Velocity spread evenly over %d layer%s' % (
                 len(layers), '' if len(layers) == 1 else 's')
         self.edit_layout('Spread velocities', fn)
-
 
     def play_block(self):
         cells = self.target_cells()
@@ -224,7 +208,6 @@ class BlockMixin(object):
             self.player.play(path, self.prefs['volume'] / 100.0, pad='lib')
             self._update_stop_led()
             self._schedule_poll()
-
 
     def add_samples(self, nums, layer=None, as_layers=False, replace=None,
                     inst=None, osc_base=None):
@@ -267,7 +250,6 @@ class BlockMixin(object):
         return self.edit_layout('Add %d samples' % len(nums), fn, inst,
                                 osc_base)
 
-
     def add_wavs(self, as_layers=False):
         if self.inst_idx is None:
             return
@@ -282,7 +264,6 @@ class BlockMixin(object):
             messagebox.showerror('Add WAVs', str(e), parent=self)
             return
         self.add_samples(nums, as_layers=as_layers)
-
 
     # ---- layers from a folder of velocity WAVs ----------------------------
     def layers_from_folder(self, folder=None):
@@ -322,7 +303,6 @@ class BlockMixin(object):
                 len(fit), '' if len(fit) == 1 else 's', len(used),
                 '' if len(used) == 1 else 's', os.path.basename(folder))
         return self.edit_layout('Fill layers from folder', fn)
-
 
     def block_menu(self, e):
         """Right-click menu for the picked blocks (LAYOUT grid or LIST)."""
@@ -372,7 +352,6 @@ class BlockMixin(object):
             m.grab_release()
         return 'break'
 
-
     def toggle_osc2(self, ii=None, on=None):
         """Turn the INST's OSC2 on or off (its blocks are kept, so turning
         it back on brings them back)."""
@@ -397,7 +376,6 @@ class BlockMixin(object):
             buf, 'instrument', ii), 'ON' if on else 'OFF (its blocks are '
             'kept; turn it on to get them back)'))
         return on
-
 
     def osc2_menu(self, e):
         if self.inst_idx is None:

@@ -5,6 +5,7 @@ clicked.
 
 import tkinter as tk
 
+import mps10_delete as MD
 import mps10_format as F
 import mps10_layout as LY
 
@@ -16,7 +17,6 @@ from ..util import clamp
 class ClipboardMixin(object):
     """Copy / paste of pads, blocks, kits, INSTs and samples, by where you last clicked."""
 
-
     # ---- copy / paste ------------------------------------------------------
     def _key_copy(self, e):
         if isinstance(self.focus_get(), tk.Entry):
@@ -24,18 +24,15 @@ class ClipboardMixin(object):
         self.copy()
         return 'break'
 
-
     def _key_paste(self, e):
         if isinstance(self.focus_get(), tk.Entry):
             return
         self.paste()
         return 'break'
 
-
     def _kit_rec(self, k):
         o = F.record_offset('kit', k)
         return o, o + F.RECORD_SIZE['kit']
-
 
     def copy(self):
         """Copy what is picked where you last clicked: pads, blocks, or a
@@ -62,7 +59,11 @@ class ClipboardMixin(object):
             kind = area[4:]
             raw = self.library.lists[kind].selected() if self.library else None
             if raw is not None:
-                if kind == 'kit':
+                many = self.library.lists['kit'].selected_all() \
+                    if kind == 'kit' else []
+                if len(many) > 1:
+                    clip = self._kits_clip(many)
+                elif kind == 'kit':
                     a, z = self._kit_rec(raw)
                     clip = {'kind': 'kit', 'data': bytes(
                         self.bank.buf['kit'][a:z]), 'src': raw,
@@ -95,7 +96,6 @@ class ClipboardMixin(object):
                 else self.pad_clip
             self.flash('Copied %s' % clip['label'])
 
-
     def paste_label(self):
         """Menu text for Paste here, or None when nothing fits."""
         c, area = self.clip, self.focus_area
@@ -116,6 +116,10 @@ class ClipboardMixin(object):
                 return 'Paste %s onto the blocks' % c['label']
             if k == 'inst':
                 return 'Paste the layers of %s' % c['label']
+        if k == 'kits':
+            return '%s %s starting at U%03d' % (
+                'Move' if c.get('move') else 'Paste', c['label'],
+                self._paste_kit_target() + 1)
         if area == 'lib:kit' and k == 'kit':
             return 'Paste %s over this kit' % c['label']
         if area == 'lib:inst' and k in ('inst', 'blocks'):
@@ -123,7 +127,6 @@ class ClipboardMixin(object):
         if k == 'kit':
             return 'Paste %s over this kit' % c['label']
         return None
-
 
     def paste(self):
         c, area = self.clip, self.focus_area
@@ -156,13 +159,14 @@ class ClipboardMixin(object):
                                       for l in layers])
         if area == 'lib:inst':
             return self.duplicate_inst(c)
+        if k == 'kits':
+            return self.paste_kits(c, self._paste_kit_target())
         if k == 'kit':
             k_to = self.kit_idx
             if area == 'lib:kit' and self.library:
                 sel = self.library.lists['kit'].selected()
                 k_to = self.kit_idx if sel is None else sel
             return self.paste_kit(c, k_to)
-
 
     def paste_pads(self, c):
         buf = self.bank.buf['kit']
@@ -183,6 +187,57 @@ class ClipboardMixin(object):
                                           '%d pads' % len(targets)))
         self.after_param_change(None, rebuild=True)
 
+    def _kits_clip(self, ks, move=False):
+        ks = sorted(ks)
+        buf = self.bank.buf['kit']
+        items = []
+        for k in ks:
+            a, z = self._kit_rec(k)
+            items.append((k, bytes(buf[a:z])))
+        return {'kind': 'kits', 'items': items, 'move': move,
+                'label': '%d kit%s' % (len(ks), '' if len(ks) == 1 else 's')}
+
+    def cut_kits(self, ks):
+        """Pick kits to move: Paste then puts them at the new place and
+        resets the old slots to Init Kit."""
+        self.focus_area = 'lib:kit'
+        self.clip = self._kits_clip(ks, move=True)
+        self.flash('Cut %s: pick where they go, then Paste.'
+                   % self.clip['label'])
+
+    def _paste_kit_target(self):
+        sel = []
+        if self.focus_area == 'lib:kit' and self.library:
+            sel = self.library.lists['kit'].selected_all()
+        return min(sel) if sel else self.kit_idx
+
+    def paste_kits(self, c, start):
+        """Put copied (or cut) kits into slots start, start+1, ..."""
+        items = c['items']
+        if start + len(items) > 100:
+            return self.flash('%d kits do not fit after U%03d (there are 100 '
+                              'kit slots).' % (len(items), start + 1))
+        buf = self.bank.buf['kit']
+        dest = list(range(start, start + len(items)))
+        self.label_next('%s %s' % ('Move' if c.get('move') else 'Paste',
+                                   c['label']))
+        for k, (_src, data) in zip(dest, items):
+            a, z = self._kit_rec(k)
+            buf[a:z] = data
+        if c.get('move'):
+            for src, _data in items:
+                if src not in dest:
+                    MD.delete_kit(self.bank, src)
+            self.clip = None
+        self.bank.mark_dirty('kit')
+        self.kit_idx = start
+        if self.library is not None:
+            lb = self.library.kits.lb
+            lb.selection_clear(0, 'end')
+        self.flash('%s %s to U%03d-U%03d' % (
+            'Moved' if c.get('move') else 'Pasted', c['label'], start + 1,
+            dest[-1] + 1))
+        self.after_param_change(None, rebuild=True)
 
     def paste_kit(self, c, k):
         a, z = self._kit_rec(k)
@@ -192,7 +247,6 @@ class ClipboardMixin(object):
         self.kit_idx = k
         self.flash('Pasted %s over U%03d' % (c['label'], k + 1))
         self.after_param_change(None, rebuild=True)
-
 
     def duplicate_inst(self, c):
         buf = self.bank.buf['instrument']
@@ -223,7 +277,6 @@ class ClipboardMixin(object):
         self.flash('New INST U%04d: copy of %s' % (idx, name))
         self.after_param_change(None, rebuild=True)
         return idx
-
 
     def paste_blocks(self, groups):
         """One layer copied: its blocks become round robins of the current

@@ -21,7 +21,6 @@ from ..dialogs import BatchImportDialog, QuickInstDialog, UsbExportDialog
 class FileMixin(object):
     """Opening, saving, backups, importing WAVs / folders / presets, deleting kits, INSTs and samples."""
 
-
     # ---- deleting ----------------------------------------------------------
     def delete_item(self, kind, raw, ask=True):
         """Delete a kit (reset to Init Kit), user INST or user sample after
@@ -122,18 +121,15 @@ class FileMixin(object):
         self.flash(note, ms=8000)
         return True
 
-
     def usage(self):
         if self._usage is None and self.bank is not None:
             self._usage = UG.Usage(self.bank)
         return self._usage
 
-
     def _sample_number(self, kind, raw):
         if kind == 'sample':
             return F.SAMPLE_USER_BASE + raw
         return MI.add_sample(self.bank, raw, 0x80, None, [])
-
 
     def _inst_from_sample(self, name, num):
         buf = self.bank.buf['instrument']
@@ -145,7 +141,6 @@ class FileMixin(object):
         F.set_field(buf, o + F.OSC1_BASE + 84, 'u16', num)
         self.bank.mark_dirty('instrument')
         return idx
-
 
     def new_inst_from_samples(self, raws):
         """A new INST with these samples as velocity layers (first =
@@ -166,6 +161,37 @@ class FileMixin(object):
         self.render_lcd()
         return ii
 
+    def delete_kits(self, ks, ask=True):
+        """Reset several kits to Init Kit with one question and one undo
+        step."""
+        ks = sorted(set(ks))
+        if len(ks) == 1:
+            return self.delete_item('kit', ks[0], ask)
+        b = self.bank
+        if b is None or not ks:
+            return False
+        self.commit()
+        names = ', '.join('U%03d' % (k + 1) for k in ks[:12]) + \
+            (' ...' if len(ks) > 12 else '')
+        if ask and not messagebox.askyesno(
+                'Delete kits', 'Reset %d kits (%s) to an empty Init Kit?\n\n'
+                'All their pads, effects and settings are cleared. The kit '
+                'slots stay (the MPS-10 always has 100 user kits). Nothing is '
+                'written until you press WRITE.' % (len(ks), names),
+                parent=self):
+            return False
+        for k in ks:
+            MD.delete_kit(b, k)
+        self.commit('Delete %d kits' % len(ks), merge=False)
+        if self.library is not None:
+            self.library.last = None
+            self.library.kits.lb.selection_clear(0, 'end')
+        self._usage = None
+        self.update_status()
+        self.redraw_pads()
+        self.render_lcd()
+        self.flash('%d kits reset to Init Kit (unsaved).' % len(ks), ms=8000)
+        return True
 
     def delete_samples(self, raws, ask=True):
         """Delete several samples with one question and one undo step.
@@ -218,12 +244,10 @@ class FileMixin(object):
                    % (len(raws), cleared), ms=8000)
         return True
 
-
     # ---- bank ------------------------------------------------------------
     def _ask_for_bank(self):
         self.flash('Open a bank folder: MPS_10/ALL_DATA2/<name> on the USB '
                    'stick (File > Open bank...).', ms=0)
-
 
     def load_bank(self, path):
         if not os.path.isdir(path):
@@ -242,7 +266,6 @@ class FileMixin(object):
         self.render_lcd()
         self.update_status()
 
-
     def browse(self):
         d = filedialog.askdirectory(
             title='Choose an MPS-10 bank folder (contains user_kit.dat)',
@@ -253,7 +276,6 @@ class FileMixin(object):
                     'another bank?'):
                 return
             self.load_bank(d)
-
 
     def save(self):
         if self.bank is None:
@@ -271,7 +293,6 @@ class FileMixin(object):
         messagebox.showinfo('Saved', '\n'.join(lines), parent=self)
         self.after_param_change(None, rebuild=True)
 
-
     def save_copy(self):
         if self.bank is None:
             return
@@ -281,7 +302,6 @@ class FileMixin(object):
             written = self.bank.save_copy(d)
             messagebox.showinfo('Save copy', 'Wrote %d file(s) to:\n%s'
                                 % (len(written), d), parent=self)
-
 
     def revert(self):
         if self.bank is None or not self.bank.dirty:
@@ -295,7 +315,6 @@ class FileMixin(object):
                 self.history.reset()
             self.after_param_change(None, rebuild=True)
 
-
     def backup_now(self):
         if self.bank is None:
             return
@@ -306,7 +325,6 @@ class FileMixin(object):
             return
         self.flash('Backup: %s' % (os.path.basename(p) if p else
                                    'unchanged since the last one'))
-
 
     def new_instrument(self):
         name = simpledialog.askstring('New INST', 'Name for the new INST:',
@@ -323,7 +341,6 @@ class FileMixin(object):
         self.mode = 'inst'
         self.page_idx['inst'] = 0
         self.after_param_change(None, rebuild=True)
-
 
     def import_preset(self, path=None):
         """A drum preset (Ableton Drum Rack .adg) -> INSTs + kit."""
@@ -352,12 +369,10 @@ class FileMixin(object):
             return None
         return BatchImportDialog(self, os.path.dirname(path), preset=path)
 
-
     def save_to_usb(self, drive=None):
         if self.bank is None:
             return None
         return UsbExportDialog(self, drive)
-
 
     def new_inst_from_wavs(self, paths=None):
         self.label_next('New INST from WAVs')
@@ -371,7 +386,6 @@ class FileMixin(object):
         paths = [p for p in (paths or ()) if MI.is_wav(p)]
         if paths:
             return QuickInstDialog(self, paths)
-
 
     def import_folder(self, root=None):
         """Batch: one INST per instrument folder, then kits."""
@@ -388,7 +402,6 @@ class FileMixin(object):
                                 % root, parent=self)
             return
         return BatchImportDialog(self, root)
-
 
     def import_wav(self):
         src = filedialog.askopenfilename(
