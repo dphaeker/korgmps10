@@ -546,9 +546,13 @@ def _tom_rank(name):
     return 9
 
 
-def layout_kit(insts):
+def layout_kit(insts, template=None):
     """Assign (inst_idx, name) pairs to pads. Returns ({pad: inst_idx},
-    leftovers) — leftovers are what did not fit the 15 pads."""
+    leftovers) — leftovers are what did not fit the 15 pads. *template*
+    {role: [pads]} (a saved kit template) overrides where roles go."""
+    want_of = {r: list(p) for r, _w, p in ROLE_PADS}
+    want_of['tom'] = [3, 4, 5]
+    want_of.update(template or {})
     pads = {}
     rest = []
     variant = re.compile(r'HALF|TAPE|LITE|DBL|BELL|BUZZ|FLAM|SPLASH|ROLL|ALT')
@@ -560,7 +564,7 @@ def layout_kit(insts):
         role = drum_role(x[1])
         if role == 'tom':
             continue
-        want = next((p for r, _w, p in ROLE_PADS if r == role), [])
+        want = want_of.get(role, [])
         free = [p for p in want if p not in pads]
         if free and not (role == 'snare' and re.search(
                 r'BUZZ|FLAM|DBL|ROLL|DRAG|GHOST', x[1].upper())):
@@ -568,7 +572,7 @@ def layout_kit(insts):
         else:
             rest.append(x)
     for x in toms:
-        free = [p for p in (3, 4, 5) if p not in pads]
+        free = [p for p in want_of['tom'] if p not in pads]
         if free:
             pads[free[0]] = x[0]
         else:
@@ -646,7 +650,8 @@ def _template_kit(bank):
     return None
 
 
-def make_kits(bank, insts, name, chokes=True, modes=None, pad_values=None):
+def make_kits(bank, insts, name, chokes=True, modes=None, pad_values=None,
+              template=None):
     """Create as many kits as needed for [(inst_idx, inst_name)], named
     *name*, *name* 2 ... Returns the kit indices. *modes* {inst_idx: Pad
     Mode} overrides the automatic hi-hat chokes; *pad_values* {inst_idx:
@@ -675,7 +680,7 @@ def make_kits(bank, insts, name, chokes=True, modes=None, pad_values=None):
                                                '%s %d' % (name[:21], n)), 24)
         buf[o + 26] = 0
         names = dict(todo)
-        pads, todo = layout_kit(todo)
+        pads, todo = layout_kit(todo, template)
         for p in range(15):
             F.set_field(buf, o + 640 + 16 * p, 'u16', 0)
             buf[o + 640 + 16 * p + 9] = 0             # Pad Mode Normal

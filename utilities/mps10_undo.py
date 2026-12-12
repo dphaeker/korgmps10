@@ -110,6 +110,29 @@ class FileMove(Command):
             shutil.move(self.dst, self.src)
 
 
+class FileSwap(Command):
+    """An action rewrote file *a* in place; *b* holds the old content. Undo
+    and redo swap the two. (src / dst are blank so the history does not
+    take it for a newly imported WAV.)"""
+    src = dst = ''
+
+    def __init__(self, a, b):
+        self.a, self.b = a, b
+
+    def _swap(self):
+        if os.path.exists(self.a) and os.path.exists(self.b):
+            tmp = self.a + '.swap'
+            os.replace(self.a, tmp)
+            os.replace(self.b, self.a)
+            os.replace(tmp, self.b)
+
+    def do(self, bank):
+        self._swap()
+
+    def undo(self, bank):
+        self._swap()
+
+
 class Step(Command):
     """One undo step: a bank edit plus any file moves, in order. *saved*
     means the action wrote the bank, so undo/redo write it again."""

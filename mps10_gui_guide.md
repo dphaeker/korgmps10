@@ -183,6 +183,100 @@ Kontakt, Battery and Trigger presets are binary and not read.
   Hover over a block to see its sample's full name under the grid. Dragging
   a sample from the library lights up the block it will land on too.
 
+### Editing many blocks quickly: LIST page, multi-select, several WAVs
+
+![Layer list](docs/layer_list.png)
+
+The INST pages have a fifth tab, **LIST**. It shows every block of the
+OSC as one row: layer, velocity range, round robin number, block letter,
+sample, level and transpose.
+
+- **Pick several blocks:** Shift-click (or Cmd-click on a Mac) rows on the
+  LIST page or squares on the LAYOUT grid. The picked squares get a yellow
+  frame.
+- **Remove blocks:** press Delete or Backspace, click **Remove**, or
+  right-click and choose **Remove this block** or **Remove layer n**. A
+  layer that loses all its blocks goes away and the layers below move up.
+  The last layer always starts at velocity 1. One block has to stay.
+- **Change several at once:** **Level...** sets the level of every picked
+  block. **Sample...** gives them all the same sample.
+- **Add WAVs:** **+ Round robins...** adds the files you pick as round
+  robins of the selected layer. **+ Layers...** adds them as new velocity
+  layers. **Spread velocity** splits 1-127 evenly over the layers (8 layers
+  give 113, 97, ... 17, 1, like the device).
+- **Drop several at once:** Shift- or Cmd-click several samples or WAV
+  files in the library, then drag them. Dropped on a block, the first
+  replaces it and the rest become round robins of that layer. Dropped on an
+  empty square, they become round robins there, or new velocity layers
+  below the last layer. Dropped on the LIST, they become round robins of
+  the selected layer. Dropped on a pad, they make a new INST with one layer
+  of round robins.
+- Double-click a LIST row to open that block on the BLOCK page.
+
+An OSC holds 8 blocks at most. Every change is one undo step.
+
+### Copy and paste, moving pads, editing several pads
+
+**Copy / Paste** (Cmd-C / Cmd-V on a Mac, Ctrl-C / Ctrl-V elsewhere, the
+Edit menu, or any right-click menu) work on whatever you clicked last:
+
+| Copy from | Paste onto |
+|---|---|
+| a pad, or several picked pads | another pad (or the picked pads); several pads go to the same places, e.g. in another kit |
+| a kit in the library | another kit in the library (or the current kit) |
+| an INST in the library | the INST list: a new copy of the INST · a pad: the pad plays it · LAYOUT / LIST: its layers are added |
+| a sample in the library | a pad: a new INST from it · LAYOUT / LIST: the picked blocks play it |
+| blocks on LAYOUT / LIST | another INST's LAYOUT / LIST: one layer's blocks become round robins of the current layer, several layers are added as layers · the INST list: a new INST made of them |
+
+**Moving pads.** Drag a pad onto another pad to swap them (INST, level,
+pan, mode and everything else). Hold Option (Alt) while you let go to copy
+instead.
+
+**Editing several pads.** Shift-click (or Cmd-click) pads to pick several
+(yellow frames). PAD EDIT then says "N pads picked" and every change, such
+as INST, level, pan or mode, goes to all of them.
+
+**LIST page keys.** Up / Down move, Shift extends the selection, Enter opens
+the block, Delete removes. Double-click a Level or Transp. cell to type a
+new value (for all picked rows). **From folder...** fills the INST's layers
+from a folder of velocity WAVs (V1..V11 folders or names, `_a`/`_b` round
+robins), fitted into the 8 blocks.
+
+### Tables, defaults and batch tools
+
+**Tables** (View > Tables…, Cmd/Ctrl-T) shows four tabs: Kits, INSTs,
+Samples and Pads (this kit). Click a heading to sort. Shift/Cmd-click to pick
+many rows. Double-click a cell to set that column on every picked row.
+Right-click for "Edit N items", "Set to default" and the tab's actions.
+
+The **Filter** box takes plain words (match anywhere) and column filters:
+`level<50`, `level>=80`, `name:snare` (contains), `category=Snare`,
+`mode!=Normal`. Toggles hide Init Kits, show only unused INSTs, or only the
+current kit's INSTs.
+
+**Set to default.** Right-click any parameter row on the screen for Edit…,
+Set to default, Copy value and Paste value.
+
+**Waveform editor** (Samples table, right-click > Waveform editor). Drag S
+(start) and L (loop). E marks where Crop cuts: a sample's End is tied to its
+WAV length, so it only changes by cropping. Fade in/out, Normalize, Zoom
+(wheel) and Play. Each WAV change keeps the old file for undo.
+
+**Level-match** (INSTs table or Block Layout right-click) measures each WAV,
+evens out round robins within a layer and spaces the layers in even dB
+steps. **Humanize round robins** lowers each round robin's level by a random
+0..N. **Velocity curve presets** (VELOCITY page > Curve preset, or the INSTs
+table): Linear, Natural, Soft touch, Hard touch, Compressed, No dynamics.
+
+**Kit templates.** Kits table > "Save layout as a kit template…" stores which pad each drum
+role (kick, snare, hats, toms…) uses. Settings > Kit template for imports
+picks the one folder imports use, and "Arrange by kit template" reorders a kit's
+pads to match.
+
+**Compare** two kits or two INSTs side by side, with "Only differences", and
+copy picked rows A to B or B to A. **Batch rename** (find/replace, regex,
+prefix, suffix, case) shows a preview before it changes anything.
+
 ### Saving to a USB flash drive
 
 **File > Save to USB flash drive…** (also on UTILITY / DATA) writes the bank

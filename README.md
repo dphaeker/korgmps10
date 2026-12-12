@@ -19,6 +19,17 @@ directly on the `.dat` files of an "All User Data" export
 - **Inspector panel (bottom).** The selected pad, its INST's velocity
   layers and block layout, and the kit's effects side by side, without
   paging.
+- **Layer list** (INST > LIST): every block in one table. Pick several to
+  remove, set their level or sample, or add WAVs as round robins or layers.
+- **Tables** (View > Tables…, Cmd/Ctrl-T): every kit, INST, sample and the
+  current kit's pads in sortable tables with a filter box (`level<50`,
+  `name:snare`). Pick many rows, double-click a cell to edit them
+  all, right-click to set to default, rename, compare, level-match and more.
+- **Set to default**: right-click any parameter on the screen.
+- **Waveform editor** (Samples table > right-click): drag start and loop
+  points, fade, normalize, crop, zoom. Every change can be undone.
+- **Kit templates, A/B compare, batch rename, velocity curve presets,
+  round-robin humanize and layer level-matching.** See the guide.
 - **Two layouts** (View > Layout): the MPS-10 panel, or a compact one with
   every pad across the top, a larger screen and plain buttons.
 - **Resizable window.** Drag the dividers between the panels; the unit
