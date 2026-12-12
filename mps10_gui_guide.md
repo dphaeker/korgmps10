@@ -279,6 +279,34 @@ pads to match.
 copy picked rows A to B or B to A. **Batch rename** (find/replace, regex,
 prefix, suffix, case) shows a preview before it changes anything.
 
+### Connected mode (MPS-10 over USB MIDI)
+
+Plug the MPS-10 into the computer with USB and open **Device > Connected
+mode** (Cmd/Ctrl-K), or click "MPS-10 not connected" at the top right. The
+first time, install the MIDI packages in Terminal:
+`pip3 install mido python-rtmidi`.
+
+Pick the MPS-10's port under Send to / Listen to and press Connect. Three
+switches decide what follows what:
+
+- **Picking a kit here switches the MPS-10 to that kit.** The editor sends
+  Bank Select (user) and Program Change. On the MPS-10, turn on UTILITY >
+  MIDI > "Enable Control/Program Change Tx/Rx", and set the MIDI channel in
+  the window to the one shown there (10 by default).
+- **Live edits.** The editor sends the current kit and the user INSTs on
+  its pads to the MPS-10's edit buffer as you change them, so you hear
+  edits right away on the device. Only what changed is sent. Live edits
+  are not stored on the device until you write them.
+- **Changing the kit on the MPS-10 picks it here too.**
+
+**Write INST / Write kit to MPS-10** store the editor's INST or kit in the
+device's memory (it asks first). **Get MPS-10's kit** loads the device's
+current kit into the editor's current kit slot (Undo puts it back).
+
+Samples (the audio) cannot go over MIDI. The MPS-10 must already have the
+bank's samples, so import the bank from a USB flash drive first and keep
+editing the same bank.
+
 ### Saving to a USB flash drive
 
 **File > Save to USB flash drive…** (also on UTILITY / DATA) writes the bank

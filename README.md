@@ -25,6 +25,10 @@ directly on the `.dat` files of an "All User Data" export
   current kit's pads in sortable tables with a filter box (`level<50`,
   `name:snare`). Pick many rows, double-click a cell to edit them
   all, right-click to set to default, rename, compare, level-match and more.
+- **Connected mode** (Device menu, Cmd/Ctrl-K): with the MPS-10 plugged in
+  over USB, picking a kit in the editor switches the device's kit, and kit
+  and INST edits play on the device as you make them. Needs
+  `pip3 install mido python-rtmidi`.
 - **Set to default**: right-click any parameter on the screen.
 - **Waveform editor** (Samples table > right-click): drag start and loop
   points, fade, normalize, crop, zoom. Every change can be undone.

@@ -55,6 +55,7 @@ import mps10_undo as UN
 import mps10_layout as LY
 import mps10_fields as F2
 import mps10_wavtools as WT
+import mps10_midi as MIDI
 import random
 import shutil
 import time
@@ -4845,6 +4846,136 @@ class WaveEditor(tk.Toplevel):
         self.load()
 
 
+class ConnectedWindow(tk.Toplevel):
+    """Connected mode: pick the MPS-10's MIDI ports, connect, and choose
+    what follows what."""
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.app = app
+        self.title('Connected mode: MPS-10 over USB')
+        self.configure(bg=LCD_BG)
+        self.transient(app)
+        pad = dict(padx=12, pady=3)
+        self.status = tk.Label(self, text='', bg=LCD_BG, fg=LCD_FG,
+                               font=F_LCD_TITLE, anchor='w')
+        self.status.pack(fill='x', padx=12, pady=(10, 4))
+        self.mido = MIDI.backend()
+        if self.mido is None:
+            tk.Label(self, text=MIDI.INSTALL_HINT, bg=LCD_BG, fg=WARN,
+                     font=F_LCD, justify='left', anchor='w').pack(
+                         fill='x', **pad)
+        row = tk.Frame(self, bg=LCD_BG)
+        row.pack(fill='x', **pad)
+        tk.Label(row, text='Send to', bg=LCD_BG, fg=LCD_DIM, font=F_LCD_S,
+                 width=9, anchor='w').grid(row=0, column=0, sticky='w')
+        tk.Label(row, text='Listen to', bg=LCD_BG, fg=LCD_DIM, font=F_LCD_S,
+                 width=9, anchor='w').grid(row=1, column=0, sticky='w')
+        self.v_out, self.v_in = tk.StringVar(), tk.StringVar()
+        self.cb_out = ttk.Combobox(row, textvariable=self.v_out, width=38,
+                                   state='readonly')
+        self.cb_in = ttk.Combobox(row, textvariable=self.v_in, width=38,
+                                  state='readonly')
+        self.cb_out.grid(row=0, column=1, sticky='w', pady=2)
+        self.cb_in.grid(row=1, column=1, sticky='w', pady=2)
+        FlatButton(row, 'Refresh', self.scan, font=(FONT, 9, 'bold')).grid(
+            row=0, column=2, padx=6)
+        self.btn = FlatButton(row, 'Connect', self.toggle,
+                              font=(FONT, 10, 'bold'))
+        self.btn.grid(row=1, column=2, padx=6)
+        o = app.midi_opts
+        self.v_kit = tk.BooleanVar(value=bool(o.get('follow_kit')))
+        self.v_live = tk.BooleanVar(value=bool(o.get('live')))
+        self.v_dev = tk.BooleanVar(value=bool(o.get('follow_device')))
+        for text, var, key in (
+                ("Picking a kit here switches the MPS-10 to that kit",
+                 self.v_kit, 'follow_kit'),
+                ('Live edits: the MPS-10 plays the kit and INSTs as you '
+                 'edit them here', self.v_live, 'live'),
+                ('Changing the kit on the MPS-10 picks it here too',
+                 self.v_dev, 'follow_device')):
+            tk.Checkbutton(self, text=text, variable=var, bg=LCD_BG,
+                           fg=LCD_FG, selectcolor='#15171c',
+                           activebackground=LCD_BG, font=F_LCD, anchor='w',
+                           command=lambda v=var, k=key: app.midi_set_opt(
+                               k, v.get())).pack(fill='x', **pad)
+        row = tk.Frame(self, bg=LCD_BG)
+        row.pack(fill='x', **pad)
+        tk.Label(row, text='MIDI channel (Utility > MIDI on the MPS-10)',
+                 bg=LCD_BG, fg=LCD_DIM, font=F_LCD_S).pack(side='left')
+        self.v_ch = tk.IntVar(value=int(o.get('channel', 10)))
+        tk.Spinbox(row, from_=1, to=16, width=4, textvariable=self.v_ch,
+                   command=self._channel).pack(side='left', padx=6)
+        row = tk.Frame(self, bg=LCD_BG)
+        row.pack(fill='x', padx=12, pady=(8, 3))
+        for text, cmd in (('Send kit + INSTs now',
+                           lambda: app.midi_push(force=True)),
+                          ('Write INST to MPS-10...', app.midi_write_inst),
+                          ('Write kit to MPS-10...', app.midi_write_kit),
+                          ("Get MPS-10's kit", app.midi_get_kit)):
+            FlatButton(row, text, cmd, font=(FONT, 9, 'bold')).pack(
+                side='left', padx=(0, 6))
+        tk.Label(self, text=(
+            'Kit switching needs "Enable Control/Program Change Tx/Rx" on '
+            'the MPS-10 (UTILITY > MIDI).\nLive edits change what the '
+            "MPS-10 plays now; they stay on the device only if you write "
+            'them.\nSamples (the audio) cannot go over MIDI: the MPS-10 '
+            'must already have this bank\'s\nsamples, so import the bank '
+            'from a USB flash drive first.'),
+            bg=LCD_TAB, fg=LCD_DIM, font=F_LCD_S, justify='left',
+            anchor='w').pack(fill='x', padx=0, pady=(8, 0), ipadx=12,
+                             ipady=6)
+        self.scan()
+        self.refresh()
+
+    def _channel(self):
+        try:
+            ch = clamp(int(self.v_ch.get()), 1, 16)
+        except (ValueError, tk.TclError):
+            return
+        self.app.midi_set_opt('channel', ch)
+        if self.app.midi is not None:
+            self.app.midi.ch = ch - 1
+
+    def scan(self):
+        ins, outs = MIDI.list_ports(self.mido)
+        self.cb_out['values'], self.cb_in['values'] = outs, ins
+        saved = S.get('midi') or {}
+        for var, names, key in ((self.v_out, outs, 'out'),
+                                (self.v_in, ins, 'inp')):
+            if var.get() in names:
+                continue
+            want = saved.get(key)
+            var.set(want if want in names else (names[0] if names else ''))
+        self.refresh()
+
+    def toggle(self):
+        app = self.app
+        if app.midi is not None:
+            app.midi_disconnect()
+        elif not self.v_out.get():
+            self.status.configure(text='No MIDI port found: is the MPS-10 '
+                                  'plugged in and on?', fg=WARN)
+            return
+        else:
+            app.midi_connect(self.v_out.get(), self.v_in.get() or None)
+        self.refresh()
+
+    def refresh(self):
+        app = self.app
+        if app.midi is not None:
+            info = app.midi_info
+            txt = '● Connected to %s' % info.get('port', 'the MPS-10')
+            if info.get('system'):
+                txt += '  (system %s, global channel %d)' % (
+                    info['system'], info.get('channel', 0) + 1)
+            self.status.configure(text=txt, fg=LCD_CURSOR)
+            self.btn.configure(text='Disconnect')
+        else:
+            self.status.configure(text='○ Not connected', fg=LCD_DIM)
+            self.btn.configure(text='Connect')
+
+
 class App(tk.Tk):
     LCD_W, LCD_H = LCD_W, LCD_H
     LCD_BODY_H = LCD_H - 30 - 24 - 6
@@ -4871,6 +5002,16 @@ class App(tk.Tk):
                                     # lib:kit, lib:inst, lib:sample
         self._pad_press = None
         self.tables_win = None
+        self.conn_win = None
+        self.midi = None            # MIDI.Connection when connected
+        self.midi_info = {}
+        self.midi_opts = {'follow_kit': True, 'live': True,
+                          'follow_device': True, 'channel': 10}
+        self.midi_opts.update(S.get('midi') or {})
+        self._midi_job = self._midi_poll_job = None
+        self._midi_sent = {}        # what the device has now: kit / pads
+        self._midi_want_kit = False
+        self._midi_bank_lsb = None
         self.value_clip = None
         self.templates = dict(S.get('kit_templates') or {})
         self.template_name = S.get('kit_template') or ''
@@ -4938,6 +5079,12 @@ class App(tk.Tk):
                                   highlightthickness=0, bd=0)
         self.redo_btn.pack(side='right', padx=(2, 8), pady=4)
         self.undo_btn.pack(side='right', padx=2, pady=4)
+        self.conn_btn = tk.Button(
+            tb, text='○ MPS-10 not connected', command=lambda:
+            self.open_connected(), bg='#1b1c20', fg='#8a8a92',
+            activebackground='#2a2c32', relief='flat', font=(FONT, 9),
+            padx=6, pady=0, highlightthickness=0, bd=0)
+        self.conn_btn.pack(side='right', padx=(2, 8), pady=4)
         self.sound_var = tk.StringVar(value='')
         tk.Label(tb, textvariable=self.sound_var, bg='#0c0c0d', fg='#8a8a92',
                  font=(FONT, 10), padx=10).pack(side='right', pady=4)
@@ -5048,6 +5195,22 @@ class App(tk.Tk):
                            value='compact', variable=self.v_layout,
                            command=lambda: self.set_layout('compact'))
         mb.add_cascade(label='View', menu=vw)
+        dm = tk.Menu(mb, tearoff=0)
+        dm.add_command(label='Connected mode (MPS-10 over USB)...',
+                       command=self.open_connected,
+                       accelerator='%s+K' % acc)
+        dm.add_separator()
+        dm.add_command(label='Send this kit and its INSTs now',
+                       command=lambda: self.midi_push(force=True))
+        dm.add_command(label="Write this INST to the MPS-10's memory...",
+                       command=self.midi_write_inst)
+        dm.add_command(label="Write this kit to the MPS-10's memory...",
+                       command=self.midi_write_kit)
+        dm.add_command(label="Get the MPS-10's current kit",
+                       command=self.midi_get_kit)
+        dm.add_separator()
+        dm.add_command(label='Disconnect', command=self.midi_disconnect)
+        mb.add_cascade(label='Device', menu=dm)
         self.config(menu=mb)
         self.menubar = mb
         self.bind('<%s-o>' % mod, lambda e: self.browse())
@@ -5056,6 +5219,7 @@ class App(tk.Tk):
             self.bind('<Command-s>', lambda e: self.save())
         for mod in ('Control', 'Command'):
             self.bind('<%s-t>' % mod, lambda e: self.open_tables())
+            self.bind('<%s-k>' % mod, lambda e: self.open_connected())
             self.bind('<%s-c>' % mod, self._key_copy)
             self.bind('<%s-v>' % mod, self._key_paste)
             self.bind('<%s-z>' % mod, lambda e: self.undo())
@@ -5121,6 +5285,7 @@ class App(tk.Tk):
     def commit(self, label=None, key=None, **kw):
         """Record whatever changed in the bank since the last step (no-op
         when nothing did). Every edit path ends up here."""
+        self.midi_schedule()
         h = self.history
         if h is None or self.bank is None or h.applying:
             return None
@@ -6820,6 +6985,10 @@ class App(tk.Tk):
         return '■ %s INST' % kind.capitalize()
 
     def redraw_pads(self):
+        self.midi_schedule()
+        self._redraw_pads()
+
+    def _redraw_pads(self):
         c = self.unit
         c.delete('pads')
         for p, (x0, y0, x1, y1) in self.rects.items():
@@ -7049,6 +7218,10 @@ class App(tk.Tk):
                 self.stop_led, fill=LED_RED if self.player.playing else LED_OFF)
 
     def destroy(self):
+        try:
+            self.midi_disconnect(quiet=True)
+        except Exception:
+            pass
         if getattr(self, '_flash_job', None):
             try:
                 self.after_cancel(self._flash_job)
@@ -7253,6 +7426,252 @@ class App(tk.Tk):
         return out
 
     # ---- state setters -------------------------------------------------
+    # ---- connected mode (MPS-10 over USB MIDI) ---------------------------
+    def open_connected(self):
+        w = self.conn_win
+        if w is not None and w.winfo_exists():
+            w.deiconify()
+            w.lift()
+            return w
+        self.conn_win = ConnectedWindow(self)
+        return self.conn_win
+
+    def midi_set_opt(self, key, value):
+        self.midi_opts[key] = value
+        self.save_prefs({'midi': dict(self.midi_opts)})
+        if key in ('follow_kit', 'live') and value:
+            self._midi_sent = {}
+            self.midi_schedule()
+
+    def midi_connect(self, out_name, in_name=None, conn=None):
+        """Open the ports (or use *conn*, for tests) and say hello."""
+        self.midi_disconnect(quiet=True)
+        try:
+            c = conn or MIDI.Connection.open(out_name, in_name)
+        except Exception as e:
+            messagebox.showerror('Connected mode', str(e), parent=self)
+            return None
+        c.ch = clamp(int(self.midi_opts.get('channel', 10)), 1, 16) - 1
+        c.g = c.ch
+        self.midi = c
+        self.midi_info = {'port': out_name}
+        self._midi_sent = {}
+        self.save_prefs({'midi': dict(self.midi_opts, out=out_name,
+                                      inp=in_name or '')})
+        try:
+            c.hello()
+        except Exception as e:
+            self.flash('MIDI: %s' % e)
+        self._midi_poll()
+        self.midi_schedule()
+        self._update_conn_ui()
+        self.flash('Connected to %s' % out_name)
+        return c
+
+    def midi_disconnect(self, quiet=False):
+        c, self.midi = self.midi, None
+        for job in ('_midi_job', '_midi_poll_job'):
+            j = getattr(self, job, None)
+            if j:
+                try:
+                    self.after_cancel(j)
+                except tk.TclError:
+                    pass
+                setattr(self, job, None)
+        if c is not None:
+            try:
+                c.send(MIDI.editor_command(1, c.g))
+            except Exception:
+                pass
+            c.close()
+            if not quiet:
+                self.flash('Disconnected from the MPS-10.')
+        if not quiet or c is not None:
+            self._update_conn_ui()
+
+    def _update_conn_ui(self):
+        try:
+            if self.midi is not None:
+                info = self.midi_info
+                txt = '● MPS-10 connected'
+                if info.get('system'):
+                    txt += ' (system %s)' % info['system']
+                self.conn_btn.configure(text=txt, fg=LCD_CURSOR)
+            else:
+                self.conn_btn.configure(text='○ MPS-10 not connected',
+                                        fg='#8a8a92')
+        except (tk.TclError, AttributeError):
+            pass
+        w = self.conn_win
+        if w is not None:
+            try:
+                if w.winfo_exists():
+                    w.refresh()
+            except tk.TclError:
+                pass
+
+    def midi_schedule(self, ms=120):
+        if getattr(self, 'midi', None) is None or \
+                getattr(self, '_midi_job', None):
+            return
+        try:
+            self._midi_job = self.after(ms, self.midi_push)
+        except (tk.TclError, RuntimeError):
+            self._midi_job = None
+
+    def _kit_record(self, k=None):
+        k = self.kit_idx if k is None else k
+        a = F.record_offset('kit', k)
+        return bytes(self.bank.buf['kit'][a:a + F.RECORD_SIZE['kit']])
+
+    def _inst_record(self, ii):
+        a = F.record_offset('instrument', ii)
+        return bytes(self.bank.buf['instrument'][
+            a:a + F.RECORD_SIZE['instrument']])
+
+    def midi_push(self, force=False):
+        """Make the device match the editor: switch to the editor's kit,
+        then (live mode) send the kit and the user INSTs on its pads, but
+        only what changed since the last send."""
+        self._midi_job = None
+        c = self.midi
+        if c is None or self.bank is None or not self.bank.is_loaded('kit'):
+            return 0
+        opts, sent, n = self.midi_opts, self._midi_sent, 0
+        if force:
+            sent.clear()
+        try:
+            k = self.kit_idx
+            if (opts.get('follow_kit') or force) and sent.get('kit') != k:
+                c.select_kit(k)
+                n += 3
+                sent.clear()
+                sent['kit'] = k
+                if opts.get('live') or force:   # let it load, then send
+                    self._midi_job = self.after(150, self.midi_push)
+                    return n
+            if not (opts.get('live') or force):
+                return n
+            rec = self._kit_record()
+            if sent.get('kitrec') != rec:
+                c.send_current_kit(rec)
+                n += 1
+                sent['kitrec'] = rec
+                for key in [x for x in sent if isinstance(x, int)]:
+                    del sent[key]               # pads reloaded from memory
+            if self.bank.is_loaded('instrument'):
+                for p in range(15):
+                    num = self.pad_inst_number(p)
+                    if Bank.inst_kind(num) != 'user':
+                        continue
+                    ir = self._inst_record(num - F.INST_USER_BASE)
+                    if sent.get(p) != ir:
+                        c.send_current_inst(p, ir)
+                        n += 1
+                        sent[p] = ir
+        except Exception as e:
+            self.flash('MIDI send failed: %s' % e, 8000)
+            return n
+        if n and force:
+            self.flash('Sent kit U%03d and %d INST(s) to the MPS-10.'
+                       % (self.kit_idx + 1, max(0, n - 1)))
+        return n
+
+    def _midi_poll(self):
+        self._midi_poll_job = None
+        c = self.midi
+        if c is None:
+            return
+        for data in c.poll():
+            self.midi_receive(data)
+        try:
+            self._midi_poll_job = self.after(40, self._midi_poll)
+        except tk.TclError:
+            pass
+
+    def midi_receive(self, data):
+        m = MIDI.parse(data)
+        c = self.midi
+        if m is None or c is None:
+            return
+        k = m['kind']
+        if k == 'identity':
+            self.midi_info.update(m)
+            c.g = m['channel']
+            self._update_conn_ui()
+        elif k == 'result':
+            if m['code'] not in (0, 0x10):
+                self.flash('MPS-10 says: %s' % m['text'], 8000)
+        elif k == 'cc' and m['cc'] == 0x20:
+            self._midi_bank_lsb = m['value']
+        elif k == 'program' and self.midi_opts.get('follow_device'):
+            if self._midi_bank_lsb in (None, 1) and \
+                    0 <= m['program'] < 100 and m['program'] != self.kit_idx:
+                self._midi_sent = {'kit': m['program']}   # no echo back
+                self.set_kit(m['program'])
+                self.flash('MPS-10 switched to kit U%03d'
+                           % (m['program'] + 1))
+        elif k == 'dump' and m['object'] == MIDI.O_CUR_KIT and \
+                self._midi_want_kit:
+            self._midi_want_kit = False
+            rec = m['data']
+            if len(rec) != F.RECORD_SIZE['kit']:
+                return self.flash('MPS-10 sent a kit of %d bytes, expected '
+                                  '%d.' % (len(rec), F.RECORD_SIZE['kit']))
+            a = F.record_offset('kit', self.kit_idx)
+            self.label_next('Get kit from the MPS-10')
+            self.bank.buf['kit'][a:a + len(rec)] = rec
+            self.bank.mark_dirty('kit')
+            self._midi_sent['kitrec'] = bytes(rec)
+            self.after_param_change(None, rebuild=True)
+            self.flash("Loaded the MPS-10's current kit into U%03d "
+                       '(unsaved, Undo to go back).' % (self.kit_idx + 1))
+
+    def _need_midi(self):
+        if self.midi is None:
+            self.open_connected()
+            self.flash('Connect to the MPS-10 first (Device > Connected '
+                       'mode).')
+            return False
+        return self.bank is not None
+
+    def midi_get_kit(self):
+        if self._need_midi():
+            self._midi_want_kit = True
+            self.midi.request_current_kit()
+
+    def midi_write_inst(self, ask=True):
+        if not self._need_midi():
+            return False
+        ii = self.inst_idx
+        if ii is None:
+            return self.flash('Pick a user INST first.')
+        name = F.read_name(self.bank.buf['instrument'], 'instrument', ii)
+        if ask and not messagebox.askyesno(
+                'Write INST', 'Write INST U%04d "%s" into the MPS-10\'s '
+                'memory?\n\nThis replaces user INST U%04d on the device. '
+                'Its samples must already be on the device (samples cannot '
+                'go over MIDI).' % (ii, name, ii), parent=self):
+            return False
+        self.midi.write_inst(ii, self._inst_record(ii))
+        self.flash('Wrote INST U%04d to the MPS-10.' % ii)
+        return True
+
+    def midi_write_kit(self, ask=True):
+        if not self._need_midi():
+            return False
+        k = self.kit_idx
+        name = F.read_name(self.bank.buf['kit'], 'kit', k)
+        if ask and not messagebox.askyesno(
+                'Write kit', 'Write kit U%03d "%s" into the MPS-10\'s '
+                'memory?\n\nThis replaces user kit U%03d on the device. '
+                'The INSTs it uses are not written: use "Write this INST" '
+                'for those.' % (k + 1, name, k + 1), parent=self):
+            return False
+        self.midi.write_kit(k, self._kit_record(k))
+        self.flash('Wrote kit U%03d to the MPS-10.' % (k + 1))
+        return True
+
     def set_kit(self, k):
         self.kit_idx = k
         self.redraw_pads()
@@ -7545,6 +7964,7 @@ class App(tk.Tk):
             self.player.stop_all()
         except Exception:
             pass
+        self.midi_disconnect(quiet=True)
         self.destroy()
 
 
