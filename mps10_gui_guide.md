@@ -183,6 +183,38 @@ Kontakt, Battery and Trigger presets are binary and not read.
   Hover over a block to see its sample's full name under the grid. Dragging
   a sample from the library lights up the block it will land on too.
 
+### Editing many blocks quickly: LIST page, multi-select, several WAVs
+
+![Layer list](docs/layer_list.png)
+
+The INST pages have a fifth tab, **LIST**. It shows every block of the
+OSC as one row: layer, velocity range, round robin number, block letter,
+sample, level and transpose.
+
+- **Pick several blocks:** Shift-click (or Cmd-click on a Mac) rows on the
+  LIST page or squares on the LAYOUT grid. The picked squares get a yellow
+  frame.
+- **Remove blocks:** press Delete or Backspace, click **Remove**, or
+  right-click and choose **Remove this block** or **Remove layer n**. A
+  layer that loses all its blocks goes away and the layers below move up.
+  The last layer always starts at velocity 1. One block has to stay.
+- **Change several at once:** **Level...** sets the level of every picked
+  block. **Sample...** gives them all the same sample.
+- **Add WAVs:** **+ Round robins...** adds the files you pick as round
+  robins of the selected layer. **+ Layers...** adds them as new velocity
+  layers. **Spread velocity** splits 1-127 evenly over the layers (8 layers
+  give 113, 97, ... 17, 1, like the device).
+- **Drop several at once:** Shift- or Cmd-click several samples or WAV
+  files in the library, then drag them. Dropped on a block, the first
+  replaces it and the rest become round robins of that layer. Dropped on an
+  empty square, they become round robins there, or new velocity layers
+  below the last layer. Dropped on the LIST, they become round robins of
+  the selected layer. Dropped on a pad, they make a new INST with one layer
+  of round robins.
+- Double-click a LIST row to open that block on the BLOCK page.
+
+An OSC holds 8 blocks at most. Every change is one undo step.
+
 ### Saving to a USB flash drive
 
 **File > Save to USB flash drive…** (also on UTILITY / DATA) writes the bank

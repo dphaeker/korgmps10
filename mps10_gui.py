@@ -35,7 +35,7 @@ import os
 import sys
 import wave
 import tkinter as tk
-from tkinter import filedialog, messagebox, simpledialog
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 _UTIL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'utilities')
 if _UTIL not in sys.path:
@@ -52,6 +52,7 @@ import mps10_preset as PR
 import mps10_usage as UG
 import mps10_delete as MD
 import mps10_undo as UN
+import mps10_layout as LY
 
 try:
     import mps10_presets as P
@@ -218,6 +219,7 @@ class AutoScrollbar(tk.Scrollbar):
             w.bind('<Enter>', self._enter, add='+')
             w.bind('<Leave>', self._leave, add='+')
         self.bind('<ButtonPress-1>', lambda e: self._cancel(), add='+')
+        self.bind('<Destroy>', lambda e: self._cancel(), add='+')
 
     def needed(self):
         lo, hi = self._range
@@ -2064,7 +2066,7 @@ class BlockLayoutPage(InstBase):
         row.pack(fill='both', expand=True)
         self.plist = ParamList(row, app, ps, label_w=12, value_w=8)
         self.plist.pack(side='left', fill='y', anchor='n')
-        self.grid = tk.Canvas(row, width=200, height=262, bg=LCD_BG,
+        self.grid = tk.Canvas(row, width=200, height=292, bg=LCD_BG,
                               highlightthickness=0)
         self.grid.pack(side='left', padx=4, pady=4, anchor='n')
         self.app._block_grids.append((self.grid, self))
@@ -2073,6 +2075,8 @@ class BlockLayoutPage(InstBase):
         self.grid.bind('<ButtonRelease-1>', self._release)
         self.grid.bind('<Motion>', self._hover)
         self.grid.bind('<Leave>', lambda e: self.hilite(None))
+        for seq in RIGHT_CLICK:
+            self.grid.bind(seq, self._menu)
         self._from = None
         self.draw_grid()
 
@@ -2116,11 +2120,16 @@ class BlockLayoutPage(InstBase):
                 g.create_text(x + self.CW / 2, y + self.CH / 2, text=letter,
                               fill='#000000' if sel else LCD_FG, font=(FONT, 8,
                                                                       'bold'))
+                if (r, c) in self.app.sel_blocks:
+                    g.create_rectangle(x + 1, y + 1, x + self.CW - 1,
+                                       y + self.CH - 1, outline='#ffd27a',
+                                       width=2)
         g.create_text(7, self.GY + 4 * self.CH, text='Velocity',
                       angle=90, fill=LCD_DIM, font=F_LCD_S)
         g.create_text(self.GX - 34, self.GY + 8 * self.CH + 34, anchor='nw',
                       text='drag onto a block to swap, or onto an empty '
-                      'square for a round robin',
+                      'square for a round robin. Shift-click picks several; '
+                      'right-click or Delete removes.',
                       fill='#6a7080', font=(FONT, 8), width=196, tags='hint')
         self.hilite(None)
 
@@ -2164,11 +2173,23 @@ class BlockLayoutPage(InstBase):
             text += ' (layer %d goes away)' % (sr + 1)
         return True, (dr, n - 1), text
 
-    def sample_drop_plan(self, dst):
-        blk = self.block_at(dst)
-        if blk is None:
-            return False, dst, 'Drop the sample on a block (a lit square)'
-        return True, dst, 'Put the sample on block %s' % blk[0]
+    def sample_drop_plan(self, dst, n=1):
+        rows = self.layout()
+        on = self.app.on_layers(rows)
+        blk = self.block_at(dst, rows)
+        free = LY.MAX_BLOCKS - sum(len(rows[r]['cells']) for r in range(on))
+        what = 'the sample' if n == 1 else '%d samples' % n
+        if dst[0] < on and blk is not None:
+            if n == 1:
+                return True, dst, 'Put the sample on block %s' % blk[0]
+            return True, dst, 'Block %s gets the first, %d more as round ' \
+                'robins' % (blk[0], n - 1)
+        if free <= 0:
+            return False, dst, 'All 8 blocks are used: remove one first'
+        if dst[0] < on:
+            return True, (dst[0], len(rows[dst[0]]['cells'])), \
+                'Add %s to layer %d as round robins' % (what, dst[0] + 1)
+        return True, (on, 0), 'Add %s as new velocity layers' % what
 
     def hilite(self, plan):
         """Light up one square: plan = (ok, (row, col), text), or None to
@@ -2219,6 +2240,7 @@ class BlockLayoutPage(InstBase):
             return
         r, c = rc
         cells = self.layout()[r]['cells']
+        self.app.sel_blocks = set()
         self.app.layer = r
         if c < len(cells):
             self.app.block = cells[c][2]
@@ -2227,8 +2249,13 @@ class BlockLayoutPage(InstBase):
     def _press(self, e):
         rc = self._cell(e)
         self._from = None
+        self._toggled = False
         if rc is None:
             return
+        if e.state & MULTI_MASK:                # Shift / Cmd / Ctrl-click
+            self._toggled = True
+            self.toggle(rc)
+            return 'break'
         cells = self.layout()[rc[0]]['cells']
         if rc[1] < len(cells):
             self._from = rc
@@ -2252,7 +2279,36 @@ class BlockLayoutPage(InstBase):
         else:
             g.delete('hot')
 
+    def toggle(self, rc):
+        """Add or take a block out of the multi-selection."""
+        app = self.app
+        rows = self.layout()
+        if self.block_at(rc, rows) is None or \
+                not rows[rc[0]]['velocity_bottom']:
+            return
+        if not app.sel_blocks:
+            cur = app.current_cell()
+            if cur and cur != rc:
+                app.sel_blocks.add(cur)
+        app.sel_blocks ^= {rc}
+        self.draw_grid()
+
+    def _menu(self, e):
+        rc = self._cell(e)
+        rows = self.layout()
+        if rc is None or self.block_at(rc, rows) is None or \
+                not rows[rc[0]]['velocity_bottom']:
+            return 'break'
+        if rc not in self.app.sel_blocks:
+            self.app.sel_blocks = set()
+            self.app.layer, self.app.block = rc[0], self.block_at(rc, rows)[1]
+            self.draw_grid()
+        return self.app.block_menu(e)
+
     def _release(self, e):
+        if getattr(self, '_toggled', False):
+            self._toggled = False
+            return
         src, self._from = self._from, None
         self.grid.delete('ghost')
         self.hilite(None)
@@ -2386,6 +2442,119 @@ class BlockEditPage(InstBase):
         self.plist = ParamList(body, app, ps, label_w=13,
                                height=app.LCD_BODY_H - 40)
         self.plist.pack(fill='both', expand=True)
+
+
+class LayerListPage(InstBase):
+    """Every block of the OSC as one row: layer, velocity range, round
+    robin, sample, level, transpose. Select several rows (Shift / Cmd-click)
+    and remove them, set their level or sample in one go, or add WAVs."""
+    tab = 'LIST'
+    title = 'Layer List'
+    COLS = (('layer', 'Layer', 46), ('vel', 'Velocity', 72),
+            ('rr', 'RR', 34), ('block', 'Blk', 34),
+            ('sample', 'Sample', 230), ('level', 'Level', 48),
+            ('tr', 'Transp.', 58))
+
+    def render(self, body):
+        if not self.ok():
+            return self.no_inst(body)
+        app = self.app
+        buf = self.bank.buf['instrument']
+        b = F.record_offset('instrument', app.inst_idx) + self.osc_base()
+        rows = app.layout_rows()
+        st = ttk.Style(app)
+        st.configure('Lcd.Treeview', background=LCD_BG, foreground=LCD_FG,
+                     fieldbackground=LCD_BG, rowheight=21, font=F_LCD_S,
+                     borderwidth=0)
+        st.configure('Lcd.Treeview.Heading', background='#1d2026',
+                     foreground=LCD_CYAN, font=F_LCD_S + ('bold',))
+        st.map('Lcd.Treeview', background=[('selected', '#123d22')],
+               foreground=[('selected', LCD_CURSOR)])
+        top = tk.Frame(body, bg=LCD_BG)
+        top.pack(fill='both', expand=True, padx=4, pady=(4, 0))
+        h = max(4, (app.LCD_BODY_H - 110) // 21)
+        tv = ttk.Treeview(top, columns=[c[0] for c in self.COLS],
+                          show='headings', selectmode='extended',
+                          style='Lcd.Treeview', height=h)
+        for key, name, w in self.COLS:
+            tv.heading(key, text=name)
+            tv.column(key, width=w, stretch=(key == 'sample'),
+                      anchor='w' if key == 'sample' else 'center')
+        tv.tag_configure('first', background='#12161c')
+        hi = 127
+        for r in range(app.on_layers(rows)):
+            vb = rows[r]['velocity_bottom']
+            for c, (_cc, letter, bi, sn) in enumerate(rows[r]['cells']):
+                o = b + 84 + 16 * bi
+                tr = buf[o + 5] - 256 if buf[o + 5] > 127 else buf[o + 5]
+                tv.insert('', 'end', iid='%d,%d' % (r, c), values=(
+                    r + 1 if c == 0 else '',
+                    '%d-%d' % (vb, hi) if c == 0 else '', c + 1, letter,
+                    self.bank.sample_label(sn) or '---', buf[o + 4],
+                    fmt_signed(tr)), tags=('first',) if c == 0 else ())
+            hi = vb - 1
+        tv.pack(side='left', fill='both', expand=True)
+        sb = AutoScrollbar(top, tv, command=tv.yview, width=8)
+        tv.configure(yscrollcommand=sb.set)
+        sel = app.sel_blocks or ({app.current_cell()} - {None})
+        ids = ['%d,%d' % rc for rc in sorted(sel) if tv.exists('%d,%d' % rc)]
+        self._quiet = True
+        if ids:
+            tv.selection_set(ids)
+            tv.see(ids[0])
+        self._quiet = False
+        tv.bind('<<TreeviewSelect>>', self._sel)
+        tv.bind('<Double-Button-1>', self._open)
+        for seq in RIGHT_CLICK:
+            tv.bind(seq, self._menu)
+        self.tree = tv
+        app._layer_lists.append((tv, self))
+        btns = tk.Frame(body, bg=LCD_BG)
+        btns.pack(fill='x', padx=4, pady=4)
+        for text, cmd in (('Remove', app.remove_blocks),
+                          ('Level...', app.ask_blocks_level),
+                          ('Sample...', app.choose_blocks_sample),
+                          ('Play', app.play_block),
+                          ('+ Round robins...',
+                           lambda: app.add_wavs(as_layers=False)),
+                          ('+ Layers...', lambda: app.add_wavs(as_layers=True)),
+                          ('Spread velocity', app.spread_velocities)):
+            FlatButton(btns, text, cmd, font=(FONT, 9, 'bold')).pack(
+                side='left', padx=(0, 4))
+
+    def cells(self):
+        return [tuple(int(x) for x in i.split(','))
+                for i in self.tree.selection()]
+
+    def _sel(self, e=None):
+        if getattr(self, '_quiet', False):
+            return
+        app = self.app
+        cells = self.cells()
+        app.sel_blocks = set(cells) if len(cells) > 1 else set()
+        if cells:
+            r, c = cells[-1] if len(cells) == 1 else cells[0]
+            cell = app.layout_rows()[r]['cells'][c]
+            app.layer, app.block = r, cell[2]
+
+    def _open(self, e):
+        iid = self.tree.identify_row(e.y)
+        if not iid:
+            return
+        r, c = (int(x) for x in iid.split(','))
+        app = self.app
+        app.sel_blocks = set()
+        app.layer, app.block = r, app.layout_rows()[r]['cells'][c][2]
+        app.goto_page(3)                                  # BLOCK edit
+
+    def _menu(self, e):
+        iid = self.tree.identify_row(e.y)
+        if not iid:
+            return 'break'
+        if iid not in self.tree.selection():
+            self.tree.selection_set(iid)
+            self._sel()
+        return self.app.block_menu(e)
 
 
 # ---- SAMPLE mode ------------------------------------------------------------
@@ -2632,7 +2801,8 @@ class SampleCategoryPage(CategoryPage):
 MODES = {
     'kit': [KitTopPage, KitEditPage, PadEditPage, CcPadPage, FootSwPage,
             PedalPage, EqPage, IfxPage, MfxPage],
-    'inst': [InstTopPage, VelocityPage, BlockLayoutPage, BlockEditPage],
+    'inst': [InstTopPage, VelocityPage, BlockLayoutPage, BlockEditPage,
+             LayerListPage],
     'sample': [SampleTopPage, SampleEditPage],
     'utility': [DataPage, CategoryPage, SampleCategoryPage],
 }
@@ -2648,6 +2818,8 @@ INSP_H = 300         # default height of the bottom inspector
 PANEL_BG = '#101114'
 # Right click is Button-2 in Tk on macOS, Button-3 elsewhere; Control-click
 # is the one-button Mac habit.
+# Shift, Control, or Command (Mod1 on macOS) + click adds to a selection
+MULTI_MASK = 0x0001 | 0x0004 | 0x0008
 RIGHT_CLICK = (('<Button-2>', '<Control-Button-1>') if sys.platform ==
                'darwin' else ('<Button-3>',))
 
@@ -2794,6 +2966,8 @@ class LibraryPanel(tk.Frame):
         self.lists = {'kit': self.kits, 'inst': self.insts,
                       'sample': self.samples, 'file': self.filelist}
         for kind, l in self.lists.items():
+            if kind in ('sample', 'file'):           # Shift / Cmd-click: several
+                l.lb.configure(selectmode='extended')
             l.lb.bind('<<ListboxSelect>>', lambda e, k=kind: self.picked(k))
             if kind == 'sample':
                 # one click selects; double click opens the SAMPLE screen
@@ -2825,8 +2999,8 @@ class LibraryPanel(tk.Frame):
         self.details.tag_configure('warn', foreground=WARN)
         PanelButton(btns, 'Play', lambda: self.play(), w=70, h=24, led=False,
                     font=(FONT, 9, 'bold')).pack(side='left')
-        tk.Label(btns, text='click = go to it (sample: play, double click = open)\n'
-                      'drag onto a pad or block', justify='left',
+        tk.Label(btns, text='click: go to it (samples play)\n'
+                      'double click: open · drag: pad/block', justify='left',
                  bg=PANEL_BG, fg='#4a505c', font=(FONT, 8)).pack(side='left',
                                                                 padx=6)
         self.fill()
@@ -3184,13 +3358,25 @@ class LibraryPanel(tk.Frame):
         lb = e.widget
         kind = next((k for k, l in self.lists.items() if l.lb is lb), None)
         raw = lab = None
+        n = -1
         if kind is not None:
             n = lb.nearest(e.y)
             items = self.lists[kind].items
             if 0 <= n < len(items):
                 raw, lab = items[n]
+        sel = lb.curselection() if kind in ('sample', 'file') else ()
+        multi = raw is not None and n in sel and len(sel) > 1 and \
+            not e.state & MULTI_MASK
+        if multi:                       # drag the whole selection
+            items = self.lists[kind].items
+            raw = [items[i][0] for i in sel if i < len(items)]
+            lab = '%d %ss' % (len(raw), 'sample' if kind == 'sample'
+                              else 'WAV file')
         self._drag = {'x': e.x_root, 'y': e.y_root, 'win': None,
-                      'kind': kind, 'raw': raw, 'lab': lab}
+                      'kind': kind, 'raw': raw, 'lab': lab, 'multi': multi,
+                      'lb': lb, 'n': n}
+        if multi:
+            return 'break'              # keep the selection while dragging
 
     def _motion(self, e, kind=None):
         d = self._drag
@@ -3209,10 +3395,18 @@ class LibraryPanel(tk.Frame):
                      fg=LCD_CURSOR, font=F_LCD_S, padx=6, pady=2).pack()
             d['win'] = w
         d['win'].geometry('+%d+%d' % (e.x_root + 12, e.y_root + 8))
-        self.app.hilite_blocks(d['kind'], e.x_root, e.y_root)
+        self.app.hilite_blocks(d['kind'], e.x_root, e.y_root,
+                               len(d['raw']) if d['multi'] else 1)
 
     def _release(self, e):
         d, self._drag = self._drag, None
+        if d and d.get('multi') and d['win'] is None:
+            lb = d['lb']                # a plain click inside a selection
+            lb.selection_clear(0, 'end')
+            lb.selection_set(d['n'])
+            lb.activate(d['n'])
+            self.picked(d['kind'])
+            return
         if not d or d['win'] is None:
             return
         d['win'].destroy()
@@ -3353,6 +3547,8 @@ class App(tk.Tk):
         self.sample_idx = None
         self.pad_clip = None
         self._pad_last = {}         # (kit, pad) -> INST it had before OFF
+        self.sel_blocks = set()     # (layer, col) picked on LAYOUT / LIST
+        self._layer_lists = []
         self.page = None
         self._flash_job = None
         self.status_var = tk.StringVar(value='')
@@ -3762,7 +3958,7 @@ class App(tk.Tk):
             self._usage = UG.Usage(self.bank)
         return self._usage
 
-    def hilite_blocks(self, kind, x, y):
+    def hilite_blocks(self, kind, x, y, n=1):
         """While a sample is dragged from the library, light up the LAYOUT
         square under the pointer (kind None = drag ended)."""
         w = self.winfo_containing(x, y) if kind else None
@@ -3772,7 +3968,7 @@ class App(tk.Tk):
                     ev = type('E', (), {'x': x - grid.winfo_rootx(),
                                         'y': y - grid.winfo_rooty()})
                     rc = page._cell(ev)
-                    page.hilite(page.sample_drop_plan(rc) if rc else None)
+                    page.hilite(page.sample_drop_plan(rc, n) if rc else None)
                 else:
                     page.hilite(None)
             except tk.TclError:
@@ -3785,6 +3981,7 @@ class App(tk.Tk):
         if self.bank is None:
             return
         w = self.winfo_containing(x, y)
+        raws = list(raw) if isinstance(raw, (list, tuple)) else [raw]
         for grid, page in self._block_grids:
             try:
                 if w is grid and kind in ('sample', 'file'):
@@ -3792,9 +3989,32 @@ class App(tk.Tk):
                                         'y': y - grid.winfo_rooty()})
                     rc = page._cell(ev)
                     if rc is not None:
-                        return self._drop_on_block(page, rc, kind, raw)
+                        return self._drop_on_block(page, rc, kind, raws)
             except tk.TclError:
                 continue
+        for tv, page in self._layer_lists:
+            try:
+                if w is tv and kind in ('sample', 'file'):
+                    return self._drop_on_list(page, kind, raws)
+            except tk.TclError:
+                continue
+        raw = raws[0]
+        if w is self.unit and len(raws) > 1 and kind in ('sample', 'file'):
+            cx = self.unit.canvasx(x - self.unit.winfo_rootx())
+            cy = self.unit.canvasy(y - self.unit.winfo_rooty())
+            for p, (x0, y0, x1, y1) in self.rects.items():
+                if x0 <= cx <= x1 and y0 <= cy <= y1:
+                    ii = self._drop_on_pad(p, kind, raw)
+                    if ii is not None:
+                        try:
+                            nums = [self._sample_number(kind, r)
+                                    for r in raws[1:]]
+                        except (ValueError, OSError) as e:
+                            messagebox.showerror('Drop', str(e), parent=self)
+                            return ii
+                        self.add_samples(nums, layer=0, inst=ii,
+                                         osc_base=F.OSC1_BASE)
+                    return ii
         if w is self.unit:
             cx = self.unit.canvasx(x - self.unit.winfo_rootx())
             cy = self.unit.canvasy(y - self.unit.winfo_rooty())
@@ -3846,13 +4066,282 @@ class App(tk.Tk):
         self.bank.mark_dirty('instrument')
         return idx
 
+    # ---- block layout: several blocks at once ---------------------------
+    def _osc_base(self):
+        return F.OSC1_BASE if self.osc == 0 else F.OSC2_BASE
+
+    def layout_rows(self, inst=None, osc_base=None):
+        inst = self.inst_idx if inst is None else inst
+        return F.osc_block_layout(
+            self.bank.buf['instrument'], F.record_offset('instrument', inst),
+            self._osc_base() if osc_base is None else osc_base)
+
+    @staticmethod
+    def on_layers(rows):
+        n = 0
+        while n < 8 and rows[n]['velocity_bottom']:
+            n += 1
+        return n
+
+    def current_cell(self):
+        if self.inst_idx is None:
+            return None
+        rows = self.layout_rows()
+        if self.layer < self.on_layers(rows):
+            for c, cell in enumerate(rows[self.layer]['cells']):
+                if cell[2] == self.block:
+                    return self.layer, c
+        return None
+
+    def target_cells(self):
+        """The picked blocks, else the current one: [(layer, col)]."""
+        rows = self.layout_rows()
+        on = self.on_layers(rows)
+        sel = {(r, c) for r, c in self.sel_blocks
+               if r < on and c < len(rows[r]['cells'])}
+        if not sel:
+            sel = {self.current_cell()} - {None}
+        return sorted(sel)
+
+    def edit_layout(self, label, fn, inst=None, osc_base=None):
+        """Run fn(layers, spares) -> message on the OSC's layout and write
+        it back as one undo step."""
+        inst = self.inst_idx if inst is None else inst
+        if inst is None or not self.bank.is_loaded('instrument'):
+            return None
+        ob = self._osc_base() if osc_base is None else osc_base
+        buf = self.bank.buf['instrument']
+        layers, spares = LY.load(buf, inst, ob)
+        try:
+            msg = fn(layers, spares)
+            layers = LY.store(buf, inst, ob, layers, spares)
+        except ValueError as e:
+            self.flash(str(e))
+            return None
+        self.label_next(label)
+        self.bank.mark_dirty('instrument')
+        self.sel_blocks = set()
+        if inst == self.inst_idx:
+            self.layer = clamp(self.layer, 0, len(layers) - 1)
+            cells = self.layout_rows()[self.layer]['cells']
+            if self.block not in [c[2] for c in cells]:
+                self.block = cells[0][2]
+        if msg:
+            self.flash(msg)
+        self.after_param_change(None, rebuild=True)
+        return msg
+
+    def remove_blocks(self, cells=None):
+        if self.inst_idx is None:
+            return
+        cells = cells or self.target_cells()
+        if not cells:
+            return
+
+        def fn(layers, spares):
+            n = len(layers)
+            gone = LY.remove(layers, cells)
+            spares[:0] = gone
+            lost = n - len(layers)
+            return 'Removed %d block%s%s' % (
+                len(gone), '' if len(gone) == 1 else 's',
+                ' and %d layer%s' % (lost, '' if lost == 1 else 's')
+                if lost else '')
+        self.edit_layout('Remove blocks', fn)
+
+    def remove_layers(self, layers):
+        rows = self.layout_rows()
+        self.remove_blocks([(r, c) for r in layers
+                            for c in range(len(rows[r]['cells']))])
+
+    def _set_blocks(self, cells, label, write):
+        rows = self.layout_rows()
+        buf = self.bank.buf['instrument']
+        b = F.record_offset('instrument', self.inst_idx) + self._osc_base()
+        self.label_next(label)
+        for r, c in cells:
+            write(buf, b + 84 + 16 * rows[r]['cells'][c][2])
+        self.bank.mark_dirty('instrument')
+        self.after_param_change(None, rebuild=True)
+
+    def set_blocks_level(self, v, cells=None):
+        cells = cells or self.target_cells()
+        v = clamp(int(v), 0, 100)
+        self._set_blocks(cells, 'Set level of %d blocks' % len(cells),
+                         lambda buf, o: buf.__setitem__(o + 4, v))
+        self.flash('Level %d on %d block%s' % (v, len(cells),
+                                              '' if len(cells) == 1 else 's'))
+
+    def ask_blocks_level(self):
+        cells = self.target_cells()
+        if not cells:
+            return
+        rows = self.layout_rows()
+        buf = self.bank.buf['instrument']
+        b = F.record_offset('instrument', self.inst_idx) + self._osc_base()
+        r, c = cells[0]
+        cur = buf[b + 84 + 16 * rows[r]['cells'][c][2] + 4]
+        v = simpledialog.askinteger(
+            'Level', 'Level for %d block%s (0-100):' % (
+                len(cells), '' if len(cells) == 1 else 's'),
+            minvalue=0, maxvalue=100, initialvalue=cur, parent=self)
+        if v is not None:
+            self.set_blocks_level(v, cells)
+
+    def set_blocks_sample(self, num, cells=None):
+        cells = cells or self.target_cells()
+        self._set_blocks(cells, 'Set sample of %d blocks' % len(cells),
+                         lambda buf, o: F.set_field(buf, o, 'u16', num))
+
+    def choose_blocks_sample(self):
+        cells = self.target_cells()
+        if cells:
+            Chooser(self, 'Sample for %d block%s' % (
+                len(cells), '' if len(cells) == 1 else 's'),
+                self.sample_choices(), None,
+                lambda v: self.set_blocks_sample(v, cells))
+
+    def spread_velocities(self):
+        def fn(layers, spares):
+            LY.spread(layers)
+            return 'Velocity spread evenly over %d layer%s' % (
+                len(layers), '' if len(layers) == 1 else 's')
+        self.edit_layout('Spread velocities', fn)
+
+    def play_block(self):
+        cells = self.target_cells()
+        if not cells:
+            return
+        r, c = cells[0]
+        sn = self.layout_rows()[r]['cells'][c][3]
+        if not F.SAMPLE_USER_BASE <= sn <= F.SAMPLE_USER_END:
+            return self.flash('That block plays no user sample.')
+        path = self.bank.wav_path_for_sample(sn - F.SAMPLE_USER_BASE)
+        if not self.player.available:
+            self.flash('No audio player found.')
+        elif path:
+            self.player.play(path, self.prefs['volume'] / 100.0, pad='lib')
+            self._update_stop_led()
+            self._schedule_poll()
+
+    def add_samples(self, nums, layer=None, as_layers=False, replace=None,
+                    inst=None, osc_base=None):
+        """Put sample numbers *nums* into the layout: onto block *replace*
+        (layer, col) first, then as round robins of *layer* (default: the
+        current one) or, with as_layers, as new velocity layers."""
+        nums = list(nums)
+        if not nums:
+            return None
+        layer = self.layer if layer is None else layer
+
+        def fn(layers, spares):
+            tmpl = spares[0] if spares else bytes(16)
+            done, skipped = 0, 0
+            rest = nums
+            if replace is not None:
+                r, c = replace
+                blk = layers[r]['blocks'][c]
+                layers[r]['blocks'][c] = LY.with_sample(blk, rest[0])
+                tmpl, rest, done = blk, rest[1:], 1
+            elif layers:
+                li = min(layer, len(layers) - 1)
+                tmpl = layers[li]['blocks'][0]
+            if as_layers or not layers:
+                k = LY.add_layers(layers, len(layers), rest, tmpl)
+                where = 'as new velocity layers'
+            else:
+                li = min(layer, len(layers) - 1)
+                k = LY.add_round_robins(layers, li, rest, tmpl)
+                where = 'as round robins of layer %d' % (li + 1)
+            done += k
+            skipped = len(rest) - k
+            if not done:
+                raise ValueError('All 8 blocks are used: remove one first.')
+            msg = 'Added %d sample%s %s' % (done, '' if done == 1 else 's',
+                                             where)
+            if skipped:
+                msg += ' (%d did not fit: 8 blocks per OSC)' % skipped
+            return msg
+        return self.edit_layout('Add %d samples' % len(nums), fn, inst,
+                                osc_base)
+
+    def add_wavs(self, as_layers=False):
+        if self.inst_idx is None:
+            return
+        paths = filedialog.askopenfilenames(
+            parent=self, title='WAV files to add',
+            filetypes=[('WAV files', '*.wav *.WAV')])
+        if not paths:
+            return
+        try:
+            nums = [self._sample_number('file', p) for p in sorted(paths)]
+        except (ValueError, OSError) as e:
+            messagebox.showerror('Add WAVs', str(e), parent=self)
+            return
+        self.add_samples(nums, as_layers=as_layers)
+
+    def block_menu(self, e):
+        """Right-click menu for the picked blocks (LAYOUT grid or LIST)."""
+        cells = self.target_cells()
+        if not cells:
+            return 'break'
+        n = len(cells)
+        layers = sorted({r for r, _c in cells})
+        m = tk.Menu(self, tearoff=0)
+        m.add_command(label='Remove %s' % ('this block' if n == 1 else
+                                           '%d blocks' % n),
+                      command=lambda: self.remove_blocks(cells))
+        m.add_command(label='Remove layer%s %s' % (
+            '' if len(layers) == 1 else 's',
+            ', '.join(str(r + 1) for r in layers)),
+            command=lambda: self.remove_layers(layers))
+        m.add_separator()
+        m.add_command(label='Set level...', command=self.ask_blocks_level)
+        m.add_command(label='Choose sample...',
+                      command=self.choose_blocks_sample)
+        m.add_command(label='Play', command=self.play_block)
+        m.add_separator()
+        m.add_command(label='Add WAVs as round robins...',
+                      command=lambda: self.add_wavs(False))
+        m.add_command(label='Add WAVs as new layers...',
+                      command=lambda: self.add_wavs(True))
+        m.add_command(label='Spread velocity evenly',
+                      command=self.spread_velocities)
+        self._block_ctx = m
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+        return 'break'
+
+    def _drop_on_list(self, page, kind, raws):
+        try:
+            nums = [self._sample_number(kind, x) for x in raws]
+        except (ValueError, OSError) as e:
+            messagebox.showerror('Drop', str(e), parent=self)
+            return None
+        cells = page.cells()
+        layer = cells[0][0] if cells else self.layer
+        return self.add_samples(nums, layer=layer)
+
     def _drop_on_block(self, page, rc, kind, raw):
         r, c = rc
+        raws = list(raw) if isinstance(raw, (list, tuple)) else [raw]
+        rows = page.layout()
+        on = self.on_layers(rows)
+        if len(raws) > 1 or r >= on or c >= len(rows[r]['cells']):
+            try:
+                nums = [self._sample_number(kind, x) for x in raws]
+            except (ValueError, OSError) as e:
+                messagebox.showerror('Drop', str(e), parent=self)
+                return None
+            on_block = r < on and c < len(rows[r]['cells'])
+            return self.add_samples(
+                nums, layer=min(r, max(0, on - 1)), as_layers=r >= on,
+                replace=(r, c) if on_block else None)
+        raw = raws[0]
         self.label_next('Drop %s on a block' % kind)
-        cells = page.layout()[r]['cells']
-        if c >= len(cells):
-            self.flash('Drop it on a block (a lit cell).')
-            return None
+        cells = rows[r]['cells']
         try:
             num = self._sample_number(kind, raw)
         except (ValueError, OSError) as e:
@@ -3954,6 +4443,7 @@ class App(tk.Tk):
         self.save_prefs({'layout': name})
         self._set_layout_sizes()
         self._block_grids = []
+        self._layer_lists = []
         self.page = None
         old = self.unit_box
         self._build_unit()
@@ -4113,6 +4603,10 @@ class App(tk.Tk):
         self.bind('<Control-s>', lambda e: self.save())
         self.bind('<space>', guard(lambda e: self.stop_all()))
         self.bind('<o>', guard(lambda e: self.toggle_pad()))
+        for k in ('Delete', 'BackSpace'):
+            self.bind('<%s>' % k, guard(lambda e: isinstance(
+                self.page, (BlockLayoutPage, LayerListPage)) and
+                self.remove_blocks()))
         self.bind('<O>', guard(lambda e: self.toggle_pad()))
         self.bind('<Command-s>', lambda e: self.save())
 
@@ -4673,11 +5167,14 @@ class App(tk.Tk):
             self.render_lcd()
 
     def set_inst(self, i):
+        if i != self.inst_idx:
+            self.sel_blocks = set()
         self.inst_idx = i
         self.layer = self.block = 0
 
     def set_osc(self, o):
         self.osc = o
+        self.sel_blocks = set()
         self.layer = self.block = 0
         self.render_lcd()
 
@@ -4896,6 +5393,8 @@ class App(tk.Tk):
         body = tk.Frame(self.lcd, bg=LCD_BG)
         body.pack(fill='both', expand=True)
         self._block_grids = [g for g in self._block_grids
+                             if g[0].winfo_exists()]
+        self._layer_lists = [g for g in self._layer_lists
                              if g[0].winfo_exists()]
         self.page.render(body)
         self._draw_tabs(foot, pages, idx)
