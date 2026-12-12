@@ -7,19 +7,16 @@ utilities/mps10_undo.py).
 class HistoryMixin(object):
     """Undo / redo: every edit becomes one step (command pattern, see utilities/mps10_undo.py)."""
 
-
     # ---- undo / redo -------------------------------------------------------
     def label_next(self, label):
         """Name the step the next recorded change belongs to."""
         self._next_label = label
-
 
     def _view(self):
         return {'mode': self.mode, 'page_idx': dict(self.page_idx),
                 'kit_idx': self.kit_idx, 'pad_idx': self.pad_idx,
                 'inst_idx': self.inst_idx, 'sample_idx': self.sample_idx,
                 'osc': self.osc}
-
 
     def commit(self, label=None, key=None, **kw):
         """Record whatever changed in the bank since the last step (no-op
@@ -37,7 +34,6 @@ class HistoryMixin(object):
             self._update_undo_ui()
         return step
 
-
     def _update_undo_ui(self):
         h = self.history
         u = h.undo_label() if h else ''
@@ -53,7 +49,6 @@ class HistoryMixin(object):
             if btn is not None:
                 btn.configure(state='normal' if on else 'disabled')
 
-
     def _restore_view(self, v):
         if not v or self.bank is None:
             return
@@ -68,7 +63,6 @@ class HistoryMixin(object):
         sams = self.bank.valid_indices('sample')
         self.sample_idx = si if si in sams else (sams[0] if sams else None)
         self.layer = self.block = 0
-
 
     def _apply_history(self, forward):
         h = self.history
@@ -94,10 +88,8 @@ class HistoryMixin(object):
                                  ' (bank saved)' if step.saved else ''))
         return step
 
-
     def undo(self):
         return self._apply_history(False)
-
 
     def redo(self):
         return self._apply_history(True)

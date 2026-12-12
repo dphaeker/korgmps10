@@ -18,13 +18,11 @@ from ..util import clamp
 class SoundMixin(object):
     """Auditioning on the computer: click velocity, playing pads, stopping sounds, sound settings."""
 
-
     # ---- sound ---------------------------------------------------------
     def _vel_key(self):
         if self.prefs['click_velocity_mode'] == 'position':
             return 'position'
         return str(int(self.prefs['click_velocity']))
-
 
     def _update_sound_label(self):
         if not hasattr(self, 'sound_var'):
@@ -41,10 +39,8 @@ class SoundMixin(object):
                 self.prefs['click_velocity'], self.prefs['volume'])
         self.sound_var.set(txt)
 
-
     def save_prefs(self, updates):
         S.save(updates)
-
 
     def set_pref(self, key, value):
         self.prefs[key] = value
@@ -52,7 +48,6 @@ class SoundMixin(object):
         if key == 'audio_on' and not value:
             self.stop_all()
         self._update_sound_label()
-
 
     def set_click_velocity(self, v):
         if v == 'position':
@@ -67,7 +62,6 @@ class SoundMixin(object):
             self.v_vel.set(self._vel_key())
         self._update_sound_label()
 
-
     def ask_click_velocity(self):
         v = simpledialog.askinteger('Click velocity', 'Velocity for pad '
                                     'clicks (1-127):', minvalue=1,
@@ -77,7 +71,6 @@ class SoundMixin(object):
             self.set_click_velocity(v)
         else:
             self.v_vel.set(self._vel_key())
-
 
     def click_velocity(self, p, event=None):
         """Velocity of a pad click: the pad's own Fixed Velocity when set
@@ -97,7 +90,6 @@ class SoundMixin(object):
             t = (y1 - ey) / float(max(1, y1 - y0))
             return clamp(int(round(1 + 126 * t)), 1, 127)
         return clamp(int(self.prefs['click_velocity']), 1, 127)
-
 
     def play_pad(self, p, velocity):
         """Play what pad p plays at *velocity*. A pad that is looping
@@ -151,22 +143,18 @@ class SoundMixin(object):
         self._schedule_poll()
         return vs
 
-
     def stop_all(self):
         self.player.stop_all()
         self._update_stop_led()
-
 
     def _update_stop_led(self):
         if hasattr(self, 'stop_led'):
             self.unit.itemconfigure(
                 self.stop_led, fill=LED_RED if self.player.playing else LED_OFF)
 
-
     def _schedule_poll(self):
         if self._poll_job is None:
             self._poll_job = self.after(150, self._poll)
-
 
     def _poll(self):
         self._poll_job = None

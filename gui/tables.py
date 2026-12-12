@@ -379,7 +379,7 @@ class KitSpec(TableSpec):
                   [('(no templates yet)', lambda: None)]),
                  None,
                  ('Delete (reset to Init Kit)...',
-                  lambda: [app.delete_item('kit', k) for k in ids])]
+                  lambda: app.delete_kits(ids))]
         return acts
 
 

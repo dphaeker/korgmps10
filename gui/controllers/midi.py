@@ -17,7 +17,6 @@ from ..util import clamp
 class MidiMixin(object):
     """Connected mode: keeping a USB-connected MPS-10 in step with the editor."""
 
-
     # ---- state setters -------------------------------------------------
     # ---- connected mode (MPS-10 over USB MIDI) ---------------------------
     def open_connected(self):
@@ -29,14 +28,12 @@ class MidiMixin(object):
         self.conn_win = ConnectedWindow(self)
         return self.conn_win
 
-
     def midi_set_opt(self, key, value):
         self.midi_opts[key] = value
         self.save_prefs({'midi': dict(self.midi_opts)})
         if key in ('follow_kit', 'live') and value:
             self._midi_sent = {}
             self.midi_schedule()
-
 
     def midi_connect(self, out_name, in_name=None, conn=None):
         """Open the ports (or use *conn*, for tests) and say hello."""
@@ -68,7 +65,6 @@ class MidiMixin(object):
         self.flash('Asking %s for the MPS-10...' % out_name)
         return c
 
-
     def _cancel_job(self, name):
         j = getattr(self, name, None)
         setattr(self, name, None)
@@ -78,11 +74,9 @@ class MidiMixin(object):
             except (tk.TclError, ValueError):
                 pass
 
-
     def midi_ready(self):
         return self.midi is not None and \
             self.midi_info.get('state') == 'ok'
-
 
     def _midi_check_answer(self, c):
         self._midi_ask_job = None
@@ -92,7 +86,6 @@ class MidiMixin(object):
             self.flash('No answer from %s: is it the MPS-10, and is the '
                        'MPS-10 switched on?' % self.midi_info.get('port'),
                        10000)
-
 
     def midi_disconnect(self, quiet=False):
         c, self.midi = self.midi, None
@@ -110,7 +103,6 @@ class MidiMixin(object):
                 self.flash('Disconnected from the MPS-10.')
         if not quiet or c is not None:
             self._update_conn_ui()
-
 
     def _update_conn_ui(self):
         try:
@@ -142,7 +134,6 @@ class MidiMixin(object):
             except tk.TclError:
                 pass
 
-
     def midi_schedule(self, ms=120):
         if getattr(self, 'midi', None) is None or \
                 getattr(self, '_midi_job', None):
@@ -152,18 +143,15 @@ class MidiMixin(object):
         except (tk.TclError, RuntimeError):
             self._midi_job = None
 
-
     def _kit_record(self, k=None):
         k = self.kit_idx if k is None else k
         a = F.record_offset('kit', k)
         return bytes(self.bank.buf['kit'][a:a + F.RECORD_SIZE['kit']])
 
-
     def _inst_record(self, ii):
         a = F.record_offset('instrument', ii)
         return bytes(self.bank.buf['instrument'][
             a:a + F.RECORD_SIZE['instrument']])
-
 
     def midi_push(self, force=False):
         """Make the device match the editor: switch to the editor's kit,
@@ -214,7 +202,6 @@ class MidiMixin(object):
                        % (self.kit_idx + 1, max(0, n - 1)))
         return n
 
-
     def _midi_poll(self):
         self._cancel_job('_midi_poll_job')
         c = self.midi
@@ -245,7 +232,6 @@ class MidiMixin(object):
             self._midi_poll_job = self.after(40, self._midi_poll)
         except tk.TclError:
             pass
-
 
     def midi_receive(self, data):
         m = MIDI.parse(data)
@@ -288,7 +274,6 @@ class MidiMixin(object):
             self.flash("Loaded the MPS-10's current kit into U%03d "
                        '(unsaved, Undo to go back).' % (self.kit_idx + 1))
 
-
     def _need_midi(self):
         if not self.midi_ready():
             self.open_connected()
@@ -297,12 +282,10 @@ class MidiMixin(object):
             return False
         return self.bank is not None
 
-
     def midi_get_kit(self):
         if self._need_midi():
             self._midi_want_kit = True
             self.midi.request_current_kit()
-
 
     def midi_write_inst(self, ask=True):
         if not self._need_midi():
@@ -320,7 +303,6 @@ class MidiMixin(object):
         self.midi.write_inst(ii, self._inst_record(ii))
         self.flash('Wrote INST U%04d to the MPS-10.' % ii)
         return True
-
 
     def midi_write_kit(self, ask=True):
         if not self._need_midi():

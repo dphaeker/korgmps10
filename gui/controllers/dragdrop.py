@@ -14,7 +14,6 @@ from ..theme import COPY_MASK, F_LCD_S, LCD_CURSOR, PAD_LONG
 class DragDropMixin(object):
     """Drag and drop: library items onto pads / blocks / the layer list, pads onto pads."""
 
-
     def hilite_blocks(self, kind, x, y, n=1):
         """While a sample is dragged from the library, light up the LAYOUT
         square under the pointer (kind None = drag ended)."""
@@ -30,7 +29,6 @@ class DragDropMixin(object):
                     page.hilite(None)
             except tk.TclError:
                 continue
-
 
     def drop_item(self, kind, raw, x, y):
         """Something dragged from the library was dropped at screen x, y:
@@ -81,7 +79,6 @@ class DragDropMixin(object):
                     return self._drop_on_pad(p, kind, raw)
         self.flash('Drop it on a pad, or on a block on the LAYOUT page.')
 
-
     def _drop_on_pad(self, p, kind, raw):
         b = self.bank
         self.label_next('Drop %s on %s' % (kind, PAD_LONG[p]))
@@ -109,14 +106,12 @@ class DragDropMixin(object):
         self.after_param_change(None, rebuild=True)
         return ii
 
-
     # ---- pads: drag one onto another ---------------------------------------
     def _pad_at(self, cx, cy):
         for p, (x0, y0, x1, y1) in self.rects.items():
             if x0 <= cx <= x1 and y0 <= cy <= y1:
                 return p
         return None
-
 
     def _pad_motion(self, e):
         st = self._pad_press
@@ -145,7 +140,6 @@ class DragDropMixin(object):
                       tags='padghost')
         c.configure(cursor='fleur')
 
-
     def _pad_release(self, e):
         st, self._pad_press = self._pad_press, None
         dragging = getattr(self, '_pad_dragging', False)
@@ -158,7 +152,6 @@ class DragDropMixin(object):
         dst = self._pad_at(c.canvasx(e.x), c.canvasy(e.y))
         if dst is not None and dst != st[0]:
             self.move_pad(st[0], dst, copy=bool(e.state & COPY_MASK))
-
 
     def move_pad(self, src, dst, copy=False):
         """Swap two pads (INST, level, pan, mode ...), or copy src onto
@@ -181,7 +174,6 @@ class DragDropMixin(object):
                                     PAD_LONG[dst]))
         self.after_param_change(None, rebuild=True)
 
-
     def _drop_on_list(self, page, kind, raws):
         try:
             nums = [self._sample_number(kind, x) for x in raws]
@@ -191,7 +183,6 @@ class DragDropMixin(object):
         cells = page.cells()
         layer = cells[0][0] if cells else self.layer
         return self.add_samples(nums, layer=layer)
-
 
     def _drop_on_block(self, page, rc, kind, raw):
         r, c = rc

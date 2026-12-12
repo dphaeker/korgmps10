@@ -200,6 +200,52 @@ class TestOsc2Switch(FCase):
         self.assertEqual(ib[o + 27], 0)
 
 
+class TestLibraryKits(FCase):
+    def kit(self, k):
+        return self.app._kit_record(k)
+
+    def pick(self, ks):
+        """Pretend these kits are picked in the library's kit list."""
+        self.app.focus_area = 'lib:kit'
+        return mock.patch.object(self.app.library.kits, 'selected_all',
+                                 return_value=list(ks))
+
+    def test_copy_move_and_delete_several_kits(self):
+        app = self.app
+        self.assertEqual(app.library.kits.lb.cget('selectmode'), 'extended')
+        a0, a1, a2 = self.kit(0), self.kit(1), self.kit(2)
+        e = mock.Mock(x_root=0, y_root=0)
+        with self.pick([0, 1]), mock.patch.object(tk_menu(), 'tk_popup'):
+            app.library._multi_kit_menu(e)
+            m = app.library._ctx
+            labels = [m.entrycget(i, 'label')
+                      for i in range(m.index('end') + 1)
+                      if m.type(i) == 'command']
+            self.assertIn('Delete 2 kits (reset to Init Kit)...', labels)
+            self.assertIn('Cut 2 kits (to move them)', labels)
+            app.copy()
+        self.assertEqual(app.clip['kind'], 'kits')
+        with self.pick([50]):
+            self.assertEqual(app.paste_label(),
+                             'Paste 2 kits starting at U051')
+            app.paste()
+        self.assertEqual((self.kit(50), self.kit(51)), (a0, a1))
+        # move: the old slot becomes an Init Kit
+        name = lambda k: F.read_name(app.bank.buf['kit'], 'kit', k)
+        app.cut_kits([2])
+        with self.pick([60]):
+            app.paste()
+        self.assertEqual(self.kit(60), a2)
+        self.assertEqual(name(2), 'Init Kit')
+        app.undo()
+        self.assertEqual(self.kit(2), a2)
+        # delete several at once, one undo step
+        self.assertTrue(app.delete_kits([50, 51], ask=False))
+        self.assertEqual((name(50), name(51)), ('Init Kit', 'Init Kit'))
+        app.undo()
+        self.assertEqual((self.kit(50), self.kit(51)), (a0, a1))
+
+
 def tk_menu():
     import tkinter
     return tkinter.Menu

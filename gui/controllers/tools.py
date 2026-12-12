@@ -22,7 +22,6 @@ from ..tables import TablesWindow
 class ToolsMixin(object):
     """Batch tools: WAV edits, level matching, humanize, velocity presets, kit templates."""
 
-
     # ---- tables, sounds, WAV edits, templates, levels ----------------------
     def open_tables(self, tab=0):
         if self.bank is None:
@@ -35,7 +34,6 @@ class ToolsMixin(object):
         self.tables_win = TablesWindow(self, tab)
         return self.tables_win
 
-
     def _play_path(self, path):
         if not path:
             return self.flash('Nothing to play there.')
@@ -45,15 +43,12 @@ class ToolsMixin(object):
         self._update_stop_led()
         self._schedule_poll()
 
-
     def play_sample(self, si):
         self._play_path(self.bank.wav_path_for_sample(si))
-
 
     def play_inst(self, ii):
         vs = A.voices(self.bank, F.INST_USER_BASE + ii, 100)
         self._play_path(vs[0][0] if vs else None)
-
 
     def wav_edit(self, ids, how, arg=None):
         """Rewrite sample WAVs (normalize, fade_in / fade_out ms, crop
@@ -115,12 +110,10 @@ class ToolsMixin(object):
         self.after_param_change(None, rebuild=True)
         return done
 
-
     def _osc_bases(self, ii):
         o = F.record_offset('instrument', ii)
         return [F.OSC1_BASE] + ([F.OSC2_BASE]
                                 if self.bank.buf['instrument'][o + 27] else [])
-
 
     def match_levels(self, ii):
         """Even out the loudness of an INST's layers and round robins by
@@ -168,7 +161,6 @@ class ToolsMixin(object):
         self.after_param_change(None, rebuild=True)
         return changed
 
-
     def ask_humanize(self, ids):
         amt = simpledialog.askinteger(
             'Humanize round robins', 'Lower each round robin by a random '
@@ -176,7 +168,6 @@ class ToolsMixin(object):
             initialvalue=6, parent=self)
         if amt:
             self.humanize(ids, amt)
-
 
     def humanize(self, ids, amount, seed=None):
         """Small random level differences between round robins, so
@@ -207,7 +198,6 @@ class ToolsMixin(object):
         self.after_param_change(None, rebuild=True)
         return n
 
-
     def apply_vel_preset(self, ids, preset, osc_only=False):
         buf = self.bank.buf['instrument']
         for ii in ids:
@@ -223,7 +213,6 @@ class ToolsMixin(object):
             preset[0], len(ids), '' if len(ids) == 1 else 's'))
         self.after_param_change(None, rebuild=True)
 
-
     def pad_roles(self, k):
         o = F.record_offset('kit', k) + 640
         out = {}
@@ -233,11 +222,9 @@ class ToolsMixin(object):
             out[p] = MI.drum_role(name.rstrip(' ?')) if name else None
         return out
 
-
     def kit_template(self):
         t = self.templates.get(self.template_name)
         return {r: [int(x) for x in p] for r, p in t.items()} if t else None
-
 
     def _fill_template_menu(self):
         tm = self.template_menu
@@ -249,14 +236,12 @@ class ToolsMixin(object):
             tm.add_radiobutton(label=n, value=n, variable=self.v_template,
                                command=lambda n=n: self.set_template(n))
 
-
     def set_template(self, name):
         self.template_name = name
         self.v_template.set(name)
         self.save_prefs({'kit_template': name})
         self.flash('Folder imports use %s' % (
             'kit template "%s"' % name if name else 'the built-in layout'))
-
 
     def save_kit_template(self, k, name=None):
         t = F2.template_from_kit(self.pad_roles(k))
@@ -272,7 +257,6 @@ class ToolsMixin(object):
         self._fill_template_menu()
         self.set_template(name)
         return t
-
 
     def arrange_kit(self, k, name):
         t = self.templates.get(name)
