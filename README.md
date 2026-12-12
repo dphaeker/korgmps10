@@ -216,6 +216,41 @@ Take or list backups by hand:
 python3 utilities/backup_bank.py [/path/to/bank] [--list] [--force]
 ```
 
+## MCP server (let Claude read and edit a bank)
+
+`utilities/mps10_mcp.py` is a small MCP server with no dependencies beyond
+Python. It keeps token use low: six tools with short schemas, and plain-text
+replies with one line per item.
+
+| Tool | What it does |
+|---|---|
+| `banks` | Bank folder names under `ALL_DATA2` |
+| `ls kind [q]` | `i name` per kit, INST or sample (`q` filters names; Init Kits hidden) |
+| `get kind i [k] [all]` | Fields as `key=value`, only those changed from the device default unless `all`; `k` is a key prefix such as `pad3_` or `osc1_` |
+| `set kind i v` | Sets fields (`{"level": 90, "pad0_inst": "U3"}`) and saves at once with a `.bak` backup; `U3` = user INST 3, `S5` = user sample 5 |
+| `uses kind [i]` | Which INSTs and kits use a sample or INST; without `i`, the unused ones |
+| `check [fix]` | Problems that would make the device's import fail; `fix` rewrites bad checksums |
+
+Indices are 0-based slots, as in `mps10_report.py`. Each tool takes an
+optional `bank` (a folder path or a name under `ALL_DATA2`); without it the
+`default_bank` from `settings.json` is used.
+
+Claude Code:
+
+```bash
+claude mcp add mps10 -- python3 /path/to/korgmps10/utilities/mps10_mcp.py
+```
+
+Claude Desktop (`~/Library/Application Support/Claude/claude_desktop_config.json`):
+
+```json
+{"mcpServers": {"mps10": {"command": "python3",
+  "args": ["/path/to/korgmps10/utilities/mps10_mcp.py"]}}}
+```
+
+Close the editor (or reload the bank in it) after the server has saved
+changes, so neither one writes over the other.
+
 
 ## ⚠️ Disclaimer & Liability
 
