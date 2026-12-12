@@ -137,8 +137,10 @@ PAD EDIT screen on p.21):
 
 | Do this | To |
 |---|---|
-| click a pad | select it (in KIT mode it opens PAD EDIT for that pad) |
-| double-click a pad | edit the INST that pad plays (INST mode) |
+| click a pad | select and play it; the page you are on stays. Where you click sets the velocity (bottom soft, top loud), so with layers spread evenly the bottom of the pad plays the softest layer |
+| click quickly again | play it again (open its INST from the right-click menu) |
+| click a row on the LIST page | play that block |
+| Shift / Cmd-click samples in the library, then right-click | put them on the picked blocks in order, add them as round robins or layers, make a new INST, copy, or delete them all |
 | right-click a pad (Ctrl-click on a Mac) | turn it ON / OFF, choose its INST, edit the pad or its INST |
 | `O` | turn the selected pad ON / OFF |
 | click a parameter | move the green cursor to it |
@@ -316,8 +318,9 @@ played because their sounds live inside the MPS-10.
 - **Repeat INSTs** (loops) keep playing; click the pad again to stop it.
 - **STOP ALL** (lower right, or Space) stops everything. Its LED is lit while
   something plays.
-- **Settings** menu: turn pad sounds on or off, set the click velocity (a
-  fixed value, or from where you click: bottom of the pad soft, top loud),
+- **Settings** menu: turn pad sounds on or off, set the click velocity
+  (from where you click, the default: bottom of the pad soft, top loud; or
+  a fixed value),
   use the pad's own Fixed Velocity when it has one, cycle round robins, and
   the volume. These are remembered in `settings.json`.
 - **File** menu: open, write (Ctrl/Cmd-S), save copy, revert, backup and the

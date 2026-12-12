@@ -172,6 +172,7 @@ class TestGuiUndo(GuiCase):
     def test_value_knob_then_undo_redo(self):
         app = self.app
         app.click_pad(0)
+        app.goto_page(2)            # clicking a pad keeps the page
         pl = app.page.plist
         lvl = next(i for i, p in enumerate(pl.params)
                    if p.label == 'PAD Level')

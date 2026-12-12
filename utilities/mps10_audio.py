@@ -23,7 +23,7 @@ import mps10_format as F
 
 DEFAULTS = {
     'audio_on': True,
-    'click_velocity_mode': 'fixed',     # 'fixed' | 'position'
+    'click_velocity_mode': 'position',  # 'fixed' | 'position'
     'click_velocity': 100,
     'volume': 80,                        # 0-100, master
     'round_robin': True,

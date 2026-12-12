@@ -78,6 +78,7 @@ class TestPads(CPCase):
         shift = mock.Mock(state=0x1, x=0, y=0)
         app.click_pad(2, shift)
         app.click_pad(3, shift)
+        app.goto_page(2)            # clicking a pad keeps the page
         self.assertEqual(app.sel_pads, {1, 2, 3})
         self.assertIsInstance(app.page, G.PadEditPage)
         lvl = next(p for p in app.page.params() if p.label == 'PAD Level')

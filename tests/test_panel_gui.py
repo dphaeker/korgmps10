@@ -92,6 +92,7 @@ class TestPanelGui(unittest.TestCase):
     def test_click_pad_opens_pad_edit_and_value_knob_writes(self):
         app = self.app
         app.click_pad(3)
+        app.goto_page(2)            # clicking a pad keeps the page
         self.assertIsInstance(app.page, G.PadEditPage)
         self.assertEqual(app.pad_idx, 3)
         pl = app.page.plist
@@ -113,6 +114,7 @@ class TestPanelGui(unittest.TestCase):
     def test_assign_inst_with_chooser(self):
         app = self.app
         app.click_pad(4)
+        app.goto_page(2)            # clicking a pad keeps the page
         pl = app.page.plist
         k = next(i for i, p in enumerate(pl.params) if p.label == 'INST')
         pl.select(k)
