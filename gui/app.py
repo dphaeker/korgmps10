@@ -178,7 +178,10 @@ class App(HistoryMixin, FileMixin, BlockMixin, DragDropMixin, ClipboardMixin, To
                        command=self.new_inst_from_wavs)
         fm.add_command(label='Import WAV folder (INSTs + kits)...',
                        command=self.import_folder)
-        fm.add_command(label='Import drum preset (Ableton .adg)...',
+        fm.add_command(label='Import Logic Drum Machine Designer .patch...',
+                       command=lambda: self.import_preset(folder=True))
+        fm.add_command(label='Import drum preset (Ableton, Logic, Kontakt, '
+                       'Battery)...',
                        command=self.import_preset)
         fm.add_separator()
         fm.add_command(label='Quit', command=self._on_close,
