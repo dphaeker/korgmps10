@@ -174,8 +174,14 @@ Kontakt, Battery and Trigger presets are binary and not read.
 - **VELOCITY page:** drag the three points of the curve. A point can't pass
   its neighbours.
 - **LAYOUT page:** drag a block onto another block to swap them, or onto an
-  empty cell of a layer that is on to move it there (that layer gains a
-  round robin, the other loses one).
+  empty square of a layer that is on to make it a round robin there (that
+  layer gains a round robin, the other loses one). While you drag, the
+  square where the block will land lights up green and the line under the
+  grid says what will happen; orange means it can't go there. If the block
+  was the only one in its layer, that layer goes away and the layers below
+  move up (so 8 single-block layers can become round robins one by one).
+  Hover over a block to see its sample's full name under the grid. Dragging
+  a sample from the library lights up the block it will land on too.
 
 ### Saving to a USB flash drive
 
@@ -229,8 +235,8 @@ played because their sounds live inside the MPS-10.
 
 **Library (left).** The BROWSE tab shows kits, INSTs and samples, each in
 its own list. Click one to go to it: a kit opens on the KIT page, an INST on
-the INST page. A sample is only selected by a click (its details show
-below); double-click it to open SAMPLE EDIT. Whatever the editor shows is selected
+the INST page. A click on a sample selects it and plays it (its details
+show below); double-click it to open SAMPLE EDIT. Whatever the editor shows is selected
 in the lists (clicking a pad selects its INST and that INST's sample). The
 current kit's INSTs and samples are listed first, marked ●. Below the lists,
 the details say where the item is used: which INST blocks play a sample and

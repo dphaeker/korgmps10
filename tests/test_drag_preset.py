@@ -199,9 +199,13 @@ class TestDrag(GuiCase):
         self.assertEqual([len(r['cells']) for r in rows[:3]], [1, 2, 3])
         self.assertEqual(sorted(sn(k) for k in range(6)), sorted(before))
         self.assertEqual(sn(5), before[1])
-        # a single-block layer can't be emptied; an off layer can't receive
-        self.assertIn('at least one', pg.move_block((0, 0), (2, 4)))
+        # an off layer can't receive; emptying a layer removes it
         self.assertIn('is off', pg.move_block((2, 0), (5, 0)))
+        msg = pg.move_block((0, 0), (2, 4))
+        self.assertIn('layer 1 removed', msg)
+        rows = pg.layout()
+        self.assertEqual([len(r['cells']) for r in rows[:2]], [2, 4])
+        self.assertEqual(rows[2]['velocity_bottom'], 0)
 
 
 class TestPresetDialogAndChoke(GuiCase):

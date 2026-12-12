@@ -1787,8 +1787,8 @@ class InstBase(Page):
         if self.ok():
             nm = F.read_name(self.bank.buf['instrument'], 'instrument',
                              self.app.inst_idx)
-            tk.Label(hdr, text='[%s]' % nm, bg=LCD_BG, fg=LCD_DIM,
-                     font=F_LCD_S).pack(side='left', padx=6)
+            tk.Label(hdr, text='[%s]' % nm, bg=LCD_BG, fg=LCD_CYAN,
+                     font=F_LCD_S + ('bold',)).pack(side='left', padx=6)
 
     def no_inst(self, body):
         app = self.app
@@ -2058,19 +2058,21 @@ class BlockLayoutPage(InstBase):
                     set=app.set_block, opts=blocks, rebuild=True),
               f('instrument', i, bb + 4, 'Level', 'u8', lo=0, hi=100),
               Param('SAMPLE', 'pick', get=sample.get, set=sample.set,
-                    choices=app.sample_choices, rebuild=True, width=13,
+                    choices=app.sample_choices, rebuild=True, width=14,
                     fmt=lambda v: app.bank.sample_label(v) or '---')]
         row = tk.Frame(body, bg=LCD_BG)
         row.pack(fill='both', expand=True)
         self.plist = ParamList(row, app, ps, label_w=12, value_w=8)
         self.plist.pack(side='left', fill='y', anchor='n')
-        self.grid = tk.Canvas(row, width=196, height=220, bg=LCD_BG,
+        self.grid = tk.Canvas(row, width=200, height=262, bg=LCD_BG,
                               highlightthickness=0)
         self.grid.pack(side='left', padx=4, pady=4, anchor='n')
         self.app._block_grids.append((self.grid, self))
         self.grid.bind('<ButtonPress-1>', self._press)
         self.grid.bind('<B1-Motion>', self._motion)
         self.grid.bind('<ButtonRelease-1>', self._release)
+        self.grid.bind('<Motion>', self._hover)
+        self.grid.bind('<Leave>', lambda e: self.hilite(None))
         self._from = None
         self.draw_grid()
 
@@ -2079,7 +2081,7 @@ class BlockLayoutPage(InstBase):
         if self.ok():
             self.draw_grid()
 
-    CW, CH, GX, GY = 20, 22, 30, 18
+    CW, CH, GX, GY = 20, 22, 38, 18
 
     def draw_grid(self):
         g, rows = self.grid, self.layout()
@@ -2114,11 +2116,95 @@ class BlockLayoutPage(InstBase):
                 g.create_text(x + self.CW / 2, y + self.CH / 2, text=letter,
                               fill='#000000' if sel else LCD_FG, font=(FONT, 8,
                                                                       'bold'))
-        g.create_text(10, self.GY + 4 * self.CH, text='Velocity',
+        g.create_text(7, self.GY + 4 * self.CH, text='Velocity',
                       angle=90, fill=LCD_DIM, font=F_LCD_S)
-        g.create_text(self.GX, self.GY + 8 * self.CH + 10, anchor='w',
-                      text='drag a block to swap or move it', fill='#4a505c',
-                      font=(FONT, 8))
+        g.create_text(self.GX - 34, self.GY + 8 * self.CH + 34, anchor='nw',
+                      text='drag onto a block to swap, or onto an empty '
+                      'square for a round robin',
+                      fill='#6a7080', font=(FONT, 8), width=196, tags='hint')
+        self.hilite(None)
+
+    # ---- hover / drag highlight ---------------------------------------
+    def block_at(self, rc, rows=None):
+        """(letter, block index, sample number) of the block at cell rc,
+        or None for an empty square."""
+        if rc is None:
+            return None
+        rows = rows or self.layout()
+        cells = rows[rc[0]]['cells']
+        if rc[1] < len(cells):
+            _c, letter, bidx, sn = cells[rc[1]]
+            return letter, bidx, sn
+        return None
+
+    def _sample_text(self, blk):
+        letter, _b, sn = blk
+        return 'Block %s: %s' % (letter, self.bank.sample_label(sn) or
+                                 '(no sample)')
+
+    def drop_plan(self, src, dst):
+        """What dropping the block at *src* on cell *dst* does:
+        (ok, cell that lights up, text)."""
+        rows = self.layout()
+        seq = [len(r['cells']) for r in rows]
+        sr, sc = src
+        dr, dc = dst
+        if dst == src:
+            return None
+        here = self.block_at(dst, rows)
+        if here is not None:
+            return True, dst, 'Swap block %s with %s' % (
+                self.block_at(src, rows)[0], here[0])
+        if not rows[dr]['velocity_bottom']:
+            return False, dst, 'Layer %d is off (set its Bottom Velocity)' % (
+                dr + 1)
+        n = seq[dr] + (0 if sr == dr else 1)
+        text = 'Move to layer %d as round robin %d' % (dr + 1, n)
+        if sr != dr and seq[sr] < 2:
+            text += ' (layer %d goes away)' % (sr + 1)
+        return True, (dr, n - 1), text
+
+    def sample_drop_plan(self, dst):
+        blk = self.block_at(dst)
+        if blk is None:
+            return False, dst, 'Drop the sample on a block (a lit square)'
+        return True, dst, 'Put the sample on block %s' % blk[0]
+
+    def hilite(self, plan):
+        """Light up one square: plan = (ok, (row, col), text), or None to
+        show the selected block's sample."""
+        g = self.grid
+        try:
+            g.delete('hot')
+        except tk.TclError:
+            return
+        if plan is None:
+            rows = self.layout()
+            sel = next(((r, c) for r in range(8)
+                        for c, cell in enumerate(rows[r]['cells'])
+                        if r == self.app.layer and cell[2] == self.app.block),
+                       None)
+            blk = self.block_at(sel, rows)
+            text = self._sample_text(blk) if blk else ''
+            ok, rc = True, None
+        else:
+            ok, rc, text = plan
+        col = LCD_CURSOR if ok else WARN
+        if rc is not None:
+            x = self.GX + rc[1] * self.CW
+            y = self.GY + rc[0] * self.CH
+            g.create_rectangle(x, y, x + self.CW, y + self.CH, outline=col,
+                               width=3, tags='hot')
+        g.create_text(self.GX - 34, self.GY + 8 * self.CH + 3, anchor='nw',
+                      text=text, fill=col if plan else LCD_FG,
+                      font=(FONT, 9, 'bold'), tags='hot', width=196)
+
+    def _hover(self, e):
+        if self._from is not None:
+            return
+        rc = self._cell(e)
+        blk = self.block_at(rc)
+        self.hilite((True, rc, self._sample_text(blk)) if blk else None)
 
     def _cell(self, e):
         r = int((e.y - self.GY) // self.CH)
@@ -2159,10 +2245,17 @@ class BlockLayoutPage(InstBase):
         g.create_text(e.x, e.y, text=self._letter, fill=LCD_CURSOR,
                       font=(FONT, 8, 'bold'), tags='ghost')
         g.configure(cursor='fleur')
+        dst = self._cell(e)
+        plan = self.drop_plan(self._from, dst) if dst else None
+        if plan:
+            self.hilite(plan)
+        else:
+            g.delete('hot')
 
     def _release(self, e):
         src, self._from = self._from, None
         self.grid.delete('ghost')
+        self.hilite(None)
         self.grid.configure(cursor='')
         dst = self._cell(e)
         if src is None or dst is None or dst == src:
@@ -2197,22 +2290,41 @@ class BlockLayoutPage(InstBase):
                                                  'ABCDEFGH'[db])
         if not rows[dr]['velocity_bottom']:
             return 'Layer %d is off: set its Bottom Velocity first.' % (dr + 1)
-        if sr != dr and len(seq[sr]) < 2:
-            return ('Layer %d needs at least one block. Drop it on another '
-                    'block to swap them instead.' % (sr + 1))
         seq[sr].pop(sc)
         seq[dr].append(sb)
+        gone = ''
+        if not seq[sr]:
+            # its only block left: the layer goes away and the layers below
+            # move up (the device keeps the layers that are on first, and
+            # the last one starts at velocity 1)
+            on = [li for li in range(8) if rows[li]['velocity_bottom']]
+            recs = [bytes(buf[b + 20 + 8 * li:b + 28 + 8 * li])
+                    for li in range(8)]
+            last = sr == on[-1]
+            del recs[sr]
+            recs.append(bytes(8))
+            for li in range(8):
+                buf[b + 20 + 8 * li:b + 28 + 8 * li] = recs[li]
+            del seq[sr]
+            seq.append([])
+            if dr > sr:
+                dr -= 1
+            if last:
+                buf[b + 20 + 8 * (len(on) - 2)] = 1
+            gone = ', layer %d removed' % (sr + 1)
+            sr = None
         order = [k for row in seq for k in row]
         order += [k for k in range(8) if k not in order]
         for new, old in enumerate(order):
             buf[b + 84 + 16 * new:b + 100 + 16 * new] = data[old]
         for li in (sr, dr):
-            buf[b + 21 + 8 * li] = max(0, len(seq[li]) - 1)
+            if li is not None:
+                buf[b + 21 + 8 * li] = max(0, len(seq[li]) - 1)
         self.app.layer = dr
         self.app.block = order.index(sb)
         self.bank.mark_dirty('instrument')
-        return 'Moved block to layer %d (now %d round robins)' % (
-            dr + 1, len(seq[dr]))
+        return 'Moved block to layer %d (now %d round robins%s)' % (
+            dr + 1, len(seq[dr]), gone)
 
 
 class BlockEditPage(InstBase):
@@ -2713,7 +2825,7 @@ class LibraryPanel(tk.Frame):
         self.details.tag_configure('warn', foreground=WARN)
         PanelButton(btns, 'Play', lambda: self.play(), w=70, h=24, led=False,
                     font=(FONT, 9, 'bold')).pack(side='left')
-        tk.Label(btns, text='click = go to it (sample: double click)\n'
+        tk.Label(btns, text='click = go to it (sample: play, double click = open)\n'
                       'drag onto a pad or block', justify='left',
                  bg=PANEL_BG, fg='#4a505c', font=(FONT, 8)).pack(side='left',
                                                                 padx=6)
@@ -2860,8 +2972,9 @@ class LibraryPanel(tk.Frame):
             app.page_idx['inst'] = 0
             app.render_lcd()
         elif kind == 'sample' and not open_it:
-            app.sample_idx = raw                  # select only
+            app.sample_idx = raw                  # select and play
             self.show_details('sample', raw)
+            self.play('sample')
         elif kind == 'sample':
             app.sample_idx = raw
             app.mode = 'sample'
@@ -3096,12 +3209,14 @@ class LibraryPanel(tk.Frame):
                      fg=LCD_CURSOR, font=F_LCD_S, padx=6, pady=2).pack()
             d['win'] = w
         d['win'].geometry('+%d+%d' % (e.x_root + 12, e.y_root + 8))
+        self.app.hilite_blocks(d['kind'], e.x_root, e.y_root)
 
     def _release(self, e):
         d, self._drag = self._drag, None
         if not d or d['win'] is None:
             return
         d['win'].destroy()
+        self.app.hilite_blocks(None, 0, 0)
         self.app.drop_item(d['kind'], d['raw'], e.x_root, e.y_root)
 
 
@@ -3646,6 +3761,22 @@ class App(tk.Tk):
         if self._usage is None and self.bank is not None:
             self._usage = UG.Usage(self.bank)
         return self._usage
+
+    def hilite_blocks(self, kind, x, y):
+        """While a sample is dragged from the library, light up the LAYOUT
+        square under the pointer (kind None = drag ended)."""
+        w = self.winfo_containing(x, y) if kind else None
+        for grid, page in self._block_grids:
+            try:
+                if w is grid and kind in ('sample', 'file'):
+                    ev = type('E', (), {'x': x - grid.winfo_rootx(),
+                                        'y': y - grid.winfo_rooty()})
+                    rc = page._cell(ev)
+                    page.hilite(page.sample_drop_plan(rc) if rc else None)
+                else:
+                    page.hilite(None)
+            except tk.TclError:
+                continue
 
     def drop_item(self, kind, raw, x, y):
         """Something dragged from the library was dropped at screen x, y:
