@@ -1546,8 +1546,36 @@ class PadEditPage(Page):
     title = 'PAD EDIT'
 
     def header_extra(self, hdr):
-        tk.Label(hdr, text='EDIT: copy / paste pad', bg=LCD_BG, fg=LCD_DIM,
-                 font=F_LCD_S).pack(side='right', padx=6)
+        n = len(self.app.sel_pads)
+        if n > 1:
+            tk.Label(hdr, text='%d pads picked: edits go to all' % n,
+                     bg=LCD_BG, fg='#ffd27a', font=F_LCD_S + ('bold',)).pack(
+                         side='right', padx=6)
+        else:
+            tk.Label(hdr, text='EDIT: copy / paste pad', bg=LCD_BG,
+                     fg=LCD_DIM, font=F_LCD_S).pack(side='right', padx=6)
+
+    def fld(self, bk, idx, off, label, kind='u8', **kw):
+        """Like Page.fld; with several pads picked, a change to this pad's
+        field is copied to the same field of the other picked pads."""
+        prm = Page.fld(self, bk, idx, off, label, kind, **kw)
+        app, p = self.app, self.app.pad_idx
+        others = sorted(app.sel_pads - {p})
+        if bk != 'kit' or not others or not 640 <= off < 640 + 16 * 15:
+            return prm
+        size = 2 if kind in ('u16', 's16') else 1
+        orig = prm._set
+
+        def put(v):
+            orig(v)
+            buf = app.bank.buf['kit']
+            o = F.record_offset('kit', idx) + off
+            src = bytes(buf[o:o + size])
+            for q in others:
+                o2 = o + 16 * (q - p)
+                buf[o2:o2 + size] = src
+        prm._set = put
+        return prm
 
     def params(self):
         app, k, p = self.app, self.app.kit_idx, self.app.pad_idx
@@ -2250,6 +2278,7 @@ class BlockLayoutPage(InstBase):
         rc = self._cell(e)
         self._from = None
         self._toggled = False
+        self.app.focus_area = 'blocks'
         if rc is None:
             return
         if e.state & MULTI_MASK:                # Shift / Cmd / Ctrl-click
@@ -2294,6 +2323,7 @@ class BlockLayoutPage(InstBase):
         self.draw_grid()
 
     def _menu(self, e):
+        self.app.focus_area = 'blocks'
         rc = self._cell(e)
         rows = self.layout()
         if rc is None or self.block_at(rc, rows) is None or \
@@ -2504,11 +2534,17 @@ class LayerListPage(InstBase):
             tv.see(ids[0])
         self._quiet = False
         tv.bind('<<TreeviewSelect>>', self._sel)
-        tv.bind('<Double-Button-1>', self._open)
+        tv.bind('<Double-Button-1>', self._double)
+        tv.bind('<Return>', self._open_key)
+        tv.bind('<Button-1>', lambda e: tv.focus_set(), add='+')
         for seq in RIGHT_CLICK:
             tv.bind(seq, self._menu)
         self.tree = tv
         app._layer_lists.append((tv, self))
+        if app.focus_area == 'blocks':
+            tv.after_idle(lambda: tv.winfo_exists() and tv.focus_set())
+            if ids:
+                tv.focus(ids[0])
         btns = tk.Frame(body, bg=LCD_BG)
         btns.pack(fill='x', padx=4, pady=4)
         for text, cmd in (('Remove', app.remove_blocks),
@@ -2518,6 +2554,7 @@ class LayerListPage(InstBase):
                           ('+ Round robins...',
                            lambda: app.add_wavs(as_layers=False)),
                           ('+ Layers...', lambda: app.add_wavs(as_layers=True)),
+                          ('From folder...', app.layers_from_folder),
                           ('Spread velocity', app.spread_velocities)):
             FlatButton(btns, text, cmd, font=(FONT, 9, 'bold')).pack(
                 side='left', padx=(0, 4))
@@ -2530,6 +2567,7 @@ class LayerListPage(InstBase):
         if getattr(self, '_quiet', False):
             return
         app = self.app
+        app.focus_area = 'blocks'
         cells = self.cells()
         app.sel_blocks = set(cells) if len(cells) > 1 else set()
         if cells:
@@ -2537,8 +2575,62 @@ class LayerListPage(InstBase):
             cell = app.layout_rows()[r]['cells'][c]
             app.layer, app.block = r, cell[2]
 
-    def _open(self, e):
+    def _open_key(self, e):
+        iid = self.tree.focus()
+        if iid:
+            self._open(None, iid)
+        return 'break'
+
+    def _double(self, e):
+        """Double click: edit Level / Transp. in place, else open the
+        block on the BLOCK page."""
         iid = self.tree.identify_row(e.y)
+        col = self.tree.identify_column(e.x)
+        if iid and col in ('#6', '#7'):
+            return self.edit_cell(iid, 'level' if col == '#6' else 'tr')
+        return self._open(e)
+
+    def edit_cell(self, iid, key):
+        tv, app = self.tree, self.app
+        col = '#6' if key == 'level' else '#7'
+        x, y, w, h = tv.bbox(iid, col)
+        var = tk.StringVar(value=str(tv.set(iid, key)).lstrip('+'))
+        ent = tk.Entry(tv, textvariable=var, bg='#15171c', fg=LCD_CURSOR,
+                       insertbackground=LCD_CURSOR, font=F_LCD_S,
+                       relief='flat', justify='center')
+        ent.place(x=x, y=y, width=w, height=h)
+        ent.focus_set()
+        ent.select_range(0, 'end')
+        cell = tuple(int(v) for v in iid.split(','))
+        self._edit = ent
+
+        def done(save):
+            if not ent.winfo_exists():
+                return
+            txt = var.get().strip()
+            ent.destroy()
+            if not save:
+                return
+            try:
+                v = int(float(txt))
+            except ValueError:
+                return app.flash('Not a number: %s' % txt)
+            cells = self.cells() if cell in self.cells() else [cell]
+            if key == 'level':
+                app.set_blocks_level(v, cells)
+            else:
+                v = clamp(v, -24, 12)
+                app._set_blocks(cells, 'Set transpose',
+                                lambda buf, o: buf.__setitem__(o + 5,
+                                                               v & 0xFF))
+        ent.bind('<Return>', lambda e: (done(True), 'break')[1])
+        ent.bind('<KP_Enter>', lambda e: (done(True), 'break')[1])
+        ent.bind('<Escape>', lambda e: (done(False), 'break')[1])
+        ent.bind('<FocusOut>', lambda e: done(True))
+        return ent
+
+    def _open(self, e, iid=None):
+        iid = iid or self.tree.identify_row(e.y)
         if not iid:
             return
         r, c = (int(x) for x in iid.split(','))
@@ -2820,6 +2912,8 @@ PANEL_BG = '#101114'
 # is the one-button Mac habit.
 # Shift, Control, or Command (Mod1 on macOS) + click adds to a selection
 MULTI_MASK = 0x0001 | 0x0004 | 0x0008
+# Alt / Option (Mod1 on X11, Mod2 = 0x10 on macOS) while dropping a pad copies
+COPY_MASK = 0x0008 | 0x0010
 RIGHT_CLICK = (('<Button-2>', '<Control-Button-1>') if sys.platform ==
                'darwin' else ('<Button-3>',))
 
@@ -3135,6 +3229,8 @@ class LibraryPanel(tk.Frame):
         if raw is None:
             return
         app = self.app
+        if kind in ('kit', 'inst', 'sample'):
+            app.focus_area = 'lib:' + kind
         self.last = (kind, raw)
         if kind == 'kit':
             app.mode = 'kit'
@@ -3178,6 +3274,13 @@ class LibraryPanel(tk.Frame):
         if kind != 'kit':
             m.add_command(label='Play', command=lambda: (
                 setattr(self, 'last', (kind, raw)), self.play(kind)))
+        app = self.app
+        app.focus_area = 'lib:' + kind
+        m.add_separator()
+        m.add_command(label='Copy %s' % word, command=app.copy)
+        can = app.paste_label()
+        m.add_command(label=can or 'Paste', command=app.paste,
+                      state='normal' if can else 'disabled')
         m.add_separator()
         m.add_command(label={'kit': 'Delete kit (reset to Init Kit)...',
                              'inst': 'Delete INST...',
@@ -3549,6 +3652,11 @@ class App(tk.Tk):
         self._pad_last = {}         # (kit, pad) -> INST it had before OFF
         self.sel_blocks = set()     # (layer, col) picked on LAYOUT / LIST
         self._layer_lists = []
+        self.sel_pads = set()       # pads picked together (Shift-click)
+        self.clip = None            # {'kind': ..., 'label': ..., ...}
+        self.focus_area = 'pad'     # where Copy / Paste act: pad, blocks,
+                                    # lib:kit, lib:inst, lib:sample
+        self._pad_press = None
         self.page = None
         self._flash_job = None
         self.status_var = tk.StringVar(value='')
@@ -3649,6 +3757,11 @@ class App(tk.Tk):
                        accelerator='%s+Z' % acc)
         em.add_command(label='Redo', command=self.redo,
                        accelerator='%s+Shift+Z' % acc)
+        em.add_separator()
+        em.add_command(label='Copy', command=self.copy,
+                       accelerator='%s+C' % acc)
+        em.add_command(label='Paste', command=self.paste,
+                       accelerator='%s+V' % acc)
         mb.add_cascade(label='Edit', menu=em)
         self.edit_menu = em
 
@@ -3718,6 +3831,8 @@ class App(tk.Tk):
         if mod == 'Command':
             self.bind('<Command-s>', lambda e: self.save())
         for mod in ('Control', 'Command'):
+            self.bind('<%s-c>' % mod, self._key_copy)
+            self.bind('<%s-v>' % mod, self._key_paste)
             self.bind('<%s-z>' % mod, lambda e: self.undo())
             self.bind('<%s-Z>' % mod, lambda e: self.redo())
             self.bind('<%s-Shift-z>' % mod, lambda e: self.redo())
@@ -4280,6 +4395,338 @@ class App(tk.Tk):
             return
         self.add_samples(nums, as_layers=as_layers)
 
+    # ---- copy / paste ------------------------------------------------------
+    def _key_copy(self, e):
+        if isinstance(self.focus_get(), tk.Entry):
+            return
+        self.copy()
+        return 'break'
+
+    def _key_paste(self, e):
+        if isinstance(self.focus_get(), tk.Entry):
+            return
+        self.paste()
+        return 'break'
+
+    def _kit_rec(self, k):
+        o = F.record_offset('kit', k)
+        return o, o + F.RECORD_SIZE['kit']
+
+    def copy(self):
+        """Copy what is picked where you last clicked: pads, blocks, or a
+        kit / INST / sample in the library."""
+        if self.bank is None or not self.bank.is_loaded('kit'):
+            return
+        area = self.focus_area
+        clip = None
+        if area == 'blocks' and self.inst_idx is not None and \
+                isinstance(self.page, (BlockLayoutPage, LayerListPage)):
+            cells = self.target_cells()
+            if cells:
+                buf = self.bank.buf['instrument']
+                layers, _sp = LY.load(buf, self.inst_idx, self._osc_base())
+                groups = {}
+                for r, c in cells:
+                    groups.setdefault(r, []).append(layers[r]['blocks'][c])
+                clip = {'kind': 'blocks',
+                        'layers': [(layers[r]['rec'], groups[r])
+                                   for r in sorted(groups)],
+                        'label': '%d block%s' % (len(cells), '' if
+                                                 len(cells) == 1 else 's')}
+        elif area.startswith('lib:'):
+            kind = area[4:]
+            raw = self.library.lists[kind].selected() if self.library else None
+            if raw is not None:
+                if kind == 'kit':
+                    a, z = self._kit_rec(raw)
+                    clip = {'kind': 'kit', 'data': bytes(
+                        self.bank.buf['kit'][a:z]), 'src': raw,
+                        'label': 'kit %s' % F.read_name(
+                            self.bank.buf['kit'], 'kit', raw)}
+                elif kind == 'inst':
+                    clip = {'kind': 'inst', 'idx': raw, 'label': 'INST %s' %
+                            F.read_name(self.bank.buf['instrument'],
+                                        'instrument', raw)}
+                else:
+                    clip = {'kind': 'sample', 'idx': raw, 'label':
+                            'sample %s' % F.read_name(
+                                self.bank.buf['sample'], 'sample', raw)}
+        else:
+            pads = sorted(self.sel_pads) or [self.pad_idx]
+            o = F.record_offset('kit', self.kit_idx) + 640
+            buf = self.bank.buf['kit']
+            clip = {'kind': 'pads', 'pads': [
+                (p, bytes(buf[o + 16 * p:o + 16 * p + 16])) for p in pads],
+                'label': PAD_LONG[pads[0]] if len(pads) == 1 else
+                '%d pads' % len(pads)}
+        if clip:
+            self.clip = clip
+            self.pad_clip = clip['pads'][0][1] if clip['kind'] == 'pads' \
+                else self.pad_clip
+            self.flash('Copied %s' % clip['label'])
+
+    def paste_label(self):
+        """Menu text for Paste here, or None when nothing fits."""
+        c, area = self.clip, self.focus_area
+        if not c:
+            return None
+        k = c['kind']
+        if area == 'pad':
+            if k == 'pads':
+                return 'Paste %s' % c['label']
+            if k in ('inst', 'sample'):
+                return 'Paste %s onto the pad' % c['label']
+        if area == 'blocks':
+            if k == 'blocks':
+                return 'Paste %s' % c['label']
+            if k == 'sample':
+                return 'Paste %s onto the blocks' % c['label']
+            if k == 'inst':
+                return 'Paste the layers of %s' % c['label']
+        if area == 'lib:kit' and k == 'kit':
+            return 'Paste %s over this kit' % c['label']
+        if area == 'lib:inst' and k in ('inst', 'blocks'):
+            return 'Paste %s as a new INST' % c['label']
+        if k == 'kit':
+            return 'Paste %s over this kit' % c['label']
+        return None
+
+    def paste(self):
+        c, area = self.clip, self.focus_area
+        if self.bank is None or not c:
+            return self.flash('Nothing copied yet.')
+        if not self.paste_label():
+            return self.flash("Can't paste %s here." % c['label'])
+        k = c['kind']
+        if area == 'pad':
+            if k == 'pads':
+                return self.paste_pads(c)
+            if k == 'inst':
+                for p in sorted(self.sel_pads) or [self.pad_idx]:
+                    self.set_pad_inst(p, F.INST_USER_BASE + c['idx'],
+                                      'Paste INST on %s' % PAD_LONG[p])
+                return None
+            return self._drop_on_pad(self.pad_idx, 'sample', c['idx'])
+        if area == 'blocks':
+            if k == 'blocks':
+                return self.paste_blocks(c['layers'])
+            if k == 'sample':
+                return self.set_blocks_sample(
+                    F.SAMPLE_USER_BASE + c['idx'])
+            layers, _sp = LY.load(self.bank.buf['instrument'], c['idx'],
+                                  F.OSC1_BASE)
+            return self.paste_blocks([(l['rec'], l['blocks'])
+                                      for l in layers])
+        if area == 'lib:inst':
+            return self.duplicate_inst(c)
+        if k == 'kit':
+            k_to = self.kit_idx
+            if area == 'lib:kit' and self.library:
+                sel = self.library.lists['kit'].selected()
+                k_to = self.kit_idx if sel is None else sel
+            return self.paste_kit(c, k_to)
+
+    def paste_pads(self, c):
+        buf = self.bank.buf['kit']
+        o = F.record_offset('kit', self.kit_idx) + 640
+        pads = c['pads']
+        if len(pads) == 1:
+            targets = [(p, pads[0][1]) for p in
+                       (sorted(self.sel_pads) or [self.pad_idx])]
+        else:                                   # same places as copied
+            targets = pads
+        self.label_next('Paste %s' % c['label'])
+        for p, data in targets:
+            buf[o + 16 * p:o + 16 * p + 16] = data
+        self.bank.mark_dirty('kit')
+        self._follow_pad()
+        self.flash('Pasted %s onto %s' % (c['label'], PAD_LONG[targets[0][0]]
+                                          if len(targets) == 1 else
+                                          '%d pads' % len(targets)))
+        self.after_param_change(None, rebuild=True)
+
+    def paste_kit(self, c, k):
+        a, z = self._kit_rec(k)
+        self.label_next('Paste kit')
+        self.bank.buf['kit'][a:z] = c['data']
+        self.bank.mark_dirty('kit')
+        self.kit_idx = k
+        self.flash('Pasted %s over U%03d' % (c['label'], k + 1))
+        self.after_param_change(None, rebuild=True)
+
+    def duplicate_inst(self, c):
+        buf = self.bank.buf['instrument']
+        if c['kind'] == 'blocks':
+            src = self.inst_idx
+        else:
+            src = c['idx']
+        idx = F.find_free_slot(buf, 'instrument')
+        if idx is None or src is None:
+            return self.flash('No free INST slots left.')
+        a = F.record_offset('instrument', src)
+        z = a + F.RECORD_SIZE['instrument']
+        b = F.record_offset('instrument', idx)
+        self.label_next('Paste INST')
+        buf[b:b + (z - a)] = buf[a:z]
+        name = F.read_name(buf, 'instrument', src)
+        F.set_field(buf, b, 'name', (name[:21] + ' 2')[:24], 24)
+        self.bank.mark_dirty('instrument')
+        self.set_inst(idx)
+        if c['kind'] == 'blocks':
+            def fn(layers, spares):
+                spares[:0] = [blk for l in layers for blk in l['blocks']]
+                layers[:] = [{'rec': r, 'blocks': list(bl)}
+                             for r, bl in c['layers']]
+                LY.spread(layers)
+                return 'New INST from %s' % c['label']
+            return self.edit_layout('Paste blocks as INST', fn, inst=idx)
+        self.flash('New INST U%04d: copy of %s' % (idx, name))
+        self.after_param_change(None, rebuild=True)
+        return idx
+
+    def paste_blocks(self, groups):
+        """One layer copied: its blocks become round robins of the current
+        layer. Several layers: they are added as new layers after the
+        current one and the velocity is spread evenly."""
+        groups = [(r, list(b)) for r, b in groups if b]
+        if not groups:
+            return None
+
+        def fn(layers, spares):
+            room = LY.MAX_BLOCKS - LY.block_count(layers)
+            if room <= 0:
+                raise ValueError('All 8 blocks are used: remove one first.')
+            li = clamp(self.layer, 0, max(0, len(layers) - 1))
+            if len(groups) == 1 and layers:
+                take = groups[0][1][:room]
+                layers[li]['blocks'].extend(take)
+                n = len(take)
+                msg = 'Pasted %d block%s as round robins of layer %d' % (
+                    n, '' if n == 1 else 's', li + 1)
+            else:
+                new, n = [], 0
+                for rec, blocks in groups:
+                    take = blocks[:room - n]
+                    if take:
+                        new.append({'rec': rec, 'blocks': take})
+                        n += len(take)
+                layers[li + 1:li + 1] = new
+                LY.spread(layers)
+                msg = 'Pasted %d layer%s' % (len(new), '' if len(new) == 1
+                                              else 's')
+            total = sum(len(b) for _r, b in groups)
+            if n < total:
+                msg += ' (%d did not fit: 8 blocks per OSC)' % (total - n)
+            return msg
+        return self.edit_layout('Paste blocks', fn)
+
+    # ---- pads: drag one onto another ---------------------------------------
+    def _pad_at(self, cx, cy):
+        for p, (x0, y0, x1, y1) in self.rects.items():
+            if x0 <= cx <= x1 and y0 <= cy <= y1:
+                return p
+        return None
+
+    def _pad_motion(self, e):
+        st = self._pad_press
+        if st is None:
+            return
+        c = self.unit
+        cx, cy = c.canvasx(e.x), c.canvasy(e.y)
+        if not getattr(self, '_pad_dragging', False):
+            if abs(cx - st[1]) + abs(cy - st[2]) < 8:
+                return
+            self._pad_dragging = True
+        c.delete('padghost')
+        src = st[0]
+        dst = self._pad_at(cx, cy)
+        copy = bool(e.state & COPY_MASK)
+        if dst is not None and dst != src:
+            x0, y0, x1, y1 = self.rects[dst]
+            c.create_rectangle(x0 + 2, y0 + 2, x1 - 2, y1 - 2,
+                               outline=LCD_CURSOR, width=4, tags='padghost')
+        c.create_rectangle(cx - 60, cy - 14, cx + 60, cy + 14,
+                           fill='#123d22', outline=LCD_CURSOR,
+                           tags='padghost')
+        c.create_text(cx, cy, text='%s %s' % ('Copy' if copy else 'Move',
+                                              PAD_LONG[src]),
+                      fill=LCD_CURSOR, font=F_LCD_S + ('bold',),
+                      tags='padghost')
+        c.configure(cursor='fleur')
+
+    def _pad_release(self, e):
+        st, self._pad_press = self._pad_press, None
+        dragging = getattr(self, '_pad_dragging', False)
+        self._pad_dragging = False
+        c = self.unit
+        c.delete('padghost')
+        c.configure(cursor='')
+        if st is None or not dragging:
+            return
+        dst = self._pad_at(c.canvasx(e.x), c.canvasy(e.y))
+        if dst is not None and dst != st[0]:
+            self.move_pad(st[0], dst, copy=bool(e.state & COPY_MASK))
+
+    def move_pad(self, src, dst, copy=False):
+        """Swap two pads (INST, level, pan, mode ...), or copy src onto
+        dst."""
+        buf = self.bank.buf['kit']
+        o = F.record_offset('kit', self.kit_idx) + 640
+        a = bytes(buf[o + 16 * src:o + 16 * src + 16])
+        b = bytes(buf[o + 16 * dst:o + 16 * dst + 16])
+        self.label_next('%s %s to %s' % ('Copy' if copy else 'Swap',
+                                         PAD_LONG[src], PAD_LONG[dst]))
+        buf[o + 16 * dst:o + 16 * dst + 16] = a
+        if not copy:
+            buf[o + 16 * src:o + 16 * src + 16] = b
+        self.bank.mark_dirty('kit')
+        self.pad_idx = dst
+        self.sel_pads = set()
+        self._follow_pad()
+        self.flash('%s %s %s %s' % ('Copied' if copy else 'Swapped',
+                                    PAD_LONG[src], 'onto' if copy else 'and',
+                                    PAD_LONG[dst]))
+        self.after_param_change(None, rebuild=True)
+
+    # ---- layers from a folder of velocity WAVs ----------------------------
+    def layers_from_folder(self, folder=None):
+        """Replace the open OSC's layout with a folder of WAVs: velocity
+        groups (V1..V11 folders or names) become layers, loudest first,
+        and _a/_b tails round robins, fitted into the 8 blocks."""
+        if self.inst_idx is None:
+            return None
+        folder = folder or filedialog.askdirectory(
+            parent=self, title='Folder of velocity WAVs')
+        if not folder:
+            return None
+        paths = []
+        for root, _dirs, files in os.walk(folder):
+            paths += [os.path.join(root, f) for f in files
+                      if MI.is_wav(f) and not f.startswith('._')]
+        if not paths:
+            return self.flash('No WAV files in that folder.')
+        fit = MI.fit_osc(MI.group_files(paths))          # soft -> loud
+        used = [p for layer in fit for p in layer]
+        try:
+            nums = {p: MI.add_sample(self.bank, p) for p in used}
+        except (ValueError, OSError) as e:
+            messagebox.showerror('Fill layers', str(e), parent=self)
+            return None
+        bottoms = MI.velocity_bottoms(len(fit))
+
+        def fn(layers, spares):
+            tmpl = layers[0]['blocks'][0] if layers else \
+                (spares[0] if spares else bytes(16))
+            spares[:0] = [blk for l in layers for blk in l['blocks']]
+            layers[:] = [{'rec': bytes([bt]) + bytes(7),
+                          'blocks': [LY.with_sample(tmpl, nums[p])
+                                     for p in layer]}
+                         for layer, bt in zip(fit[::-1], bottoms[::-1])]
+            return '%d layer%s, %d block%s from %s' % (
+                len(fit), '' if len(fit) == 1 else 's', len(used),
+                '' if len(used) == 1 else 's', os.path.basename(folder))
+        return self.edit_layout('Fill layers from folder', fn)
+
     def block_menu(self, e):
         """Right-click menu for the picked blocks (LAYOUT grid or LIST)."""
         cells = self.target_cells()
@@ -4296,6 +4743,13 @@ class App(tk.Tk):
             ', '.join(str(r + 1) for r in layers)),
             command=lambda: self.remove_layers(layers))
         m.add_separator()
+        self.focus_area = 'blocks'
+        m.add_command(label='Copy %s' % ('block' if n == 1 else
+                                         '%d blocks' % n), command=self.copy)
+        can = self.paste_label()
+        m.add_command(label=can or 'Paste', command=self.paste,
+                      state='normal' if can else 'disabled')
+        m.add_separator()
         m.add_command(label='Set level...', command=self.ask_blocks_level)
         m.add_command(label='Choose sample...',
                       command=self.choose_blocks_sample)
@@ -4307,6 +4761,8 @@ class App(tk.Tk):
                       command=lambda: self.add_wavs(True))
         m.add_command(label='Spread velocity evenly',
                       command=self.spread_velocities)
+        m.add_command(label='Fill layers from a folder...',
+                      command=self.layers_from_folder)
         self._block_ctx = m
         try:
             m.tk_popup(e.x_root, e.y_root)
@@ -4391,6 +4847,8 @@ class App(tk.Tk):
                        lambda e, p=p: self.pad_to_inst(p))
             for seq in RIGHT_CLICK:
                 c.tag_bind(tag, seq, lambda e, p=p: self.pad_menu(p, e))
+            c.tag_bind(tag, '<B1-Motion>', self._pad_motion)
+            c.tag_bind(tag, '<ButtonRelease-1>', self._pad_release)
         if not compact:
             c.create_text(18, self.rects[10][1] - 8, anchor='w',
                           text='EXTERNAL INPUTS', fill='#6a6a72',
@@ -4589,11 +5047,20 @@ class App(tk.Tk):
                     return
                 fn(e)
             return h
-        self.bind('<Up>', guard(lambda e: self.page and self.page.cursor(-1)))
-        self.bind('<Down>', guard(lambda e: self.page and self.page.cursor(1)))
+
+        def guard_tree(fn):
+            def h(e):
+                if isinstance(self.focus_get(), (tk.Entry, ttk.Treeview)):
+                    return
+                fn(e)
+            return h
+        self.bind('<Up>', guard_tree(
+            lambda e: self.page and self.page.cursor(-1)))
+        self.bind('<Down>', guard_tree(
+            lambda e: self.page and self.page.cursor(1)))
         self.bind('<Left>', guard(lambda e: self.turn_page(-1)))
         self.bind('<Right>', guard(lambda e: self.turn_page(1)))
-        self.bind('<Return>', guard(lambda e: self.press_enter()))
+        self.bind('<Return>', guard_tree(lambda e: self.press_enter()))
         self.bind('<Escape>', guard(lambda e: self.press_exit()))
         for k, d in (('plus', 1), ('equal', 1), ('minus', -1),
                      ('KP_Add', 1), ('KP_Subtract', -1)):
@@ -4761,9 +5228,11 @@ class App(tk.Tk):
             tag = ('pads', 'pad%d' % p)
             sel = (p == self.pad_idx)
             small = p >= 10 or p >= 6 and p <= 9
+            picked = p in self.sel_pads
             c.create_rectangle(x0, y0, x1, y1, fill=PAD_FACE,
-                               outline=PAD_SEL if sel else '#0b0b0c',
-                               width=3 if sel else 2, tags=tag)
+                               outline='#ffd27a' if picked else
+                               (PAD_SEL if sel else '#0b0b0c'),
+                               width=3 if sel or picked else 2, tags=tag)
             if p < 10:                                    # rubber hatch
                 step = 14
                 for k in range(int(x0) + step, int(x1 + (y1 - y0)), step):
@@ -4819,6 +5288,25 @@ class App(tk.Tk):
     def click_pad(self, p, event=None):
         if self.bank is None:
             return
+        self.focus_area = 'pad'
+        if event is not None and getattr(event, 'state', 0) & MULTI_MASK:
+            if not self.sel_pads:
+                self.sel_pads = {self.pad_idx}
+            self.sel_pads ^= {p}
+            if self.sel_pads:
+                self.pad_idx = p if p in self.sel_pads else \
+                    min(self.sel_pads)
+            self._follow_pad()
+            self._pad_press = None
+            if self.mode == 'kit':
+                self.page_idx['kit'] = 2
+            self.redraw_pads()
+            self.render_lcd()
+            return
+        self.sel_pads = set()
+        if event is not None:
+            self._pad_press = (p, self.unit.canvasx(event.x),
+                               self.unit.canvasy(event.y))
         vel = self.click_velocity(p, event)
         self.pad_idx = p
         self._follow_pad()
@@ -5091,6 +5579,8 @@ class App(tk.Tk):
         self.render_lcd()
         num = self.pad_inst_number(p)
         m = tk.Menu(self, tearoff=0)
+        if p not in self.sel_pads:
+            self.sel_pads = set()
         if num:
             m.add_command(label='Turn %s OFF' % PAD_LONG[p],
                           command=lambda: self.set_pad_inst(p, 0))
@@ -5102,6 +5592,14 @@ class App(tk.Tk):
                 command=lambda: self.toggle_pad(p))
         m.add_command(label='Choose INST for %s...' % PAD_LONG[p],
                       command=lambda: self.choose_pad_inst(p))
+        m.add_separator()
+        self.focus_area = 'pad'
+        m.add_command(label='Copy %s' % (PAD_LONG[p] if len(self.sel_pads) < 2
+                                         else '%d pads' % len(self.sel_pads)),
+                      command=self.copy)
+        can = self.paste_label()
+        m.add_command(label=can or 'Paste', command=self.paste,
+                      state='normal' if can else 'disabled')
         m.add_separator()
         m.add_command(label='Edit pad', command=lambda: self.edit_pad(p))
         if Bank.inst_kind(num) == 'user':

@@ -215,6 +215,33 @@ sample, level and transpose.
 
 An OSC holds 8 blocks at most. Every change is one undo step.
 
+### Copy and paste, moving pads, editing several pads
+
+**Copy / Paste** (Cmd-C / Cmd-V on a Mac, Ctrl-C / Ctrl-V elsewhere, the
+Edit menu, or any right-click menu) work on whatever you clicked last:
+
+| Copy from | Paste onto |
+|---|---|
+| a pad, or several picked pads | another pad (or the picked pads); several pads go to the same places, e.g. in another kit |
+| a kit in the library | another kit in the library (or the current kit) |
+| an INST in the library | the INST list: a new copy of the INST · a pad: the pad plays it · LAYOUT / LIST: its layers are added |
+| a sample in the library | a pad: a new INST from it · LAYOUT / LIST: the picked blocks play it |
+| blocks on LAYOUT / LIST | another INST's LAYOUT / LIST: one layer's blocks become round robins of the current layer, several layers are added as layers · the INST list: a new INST made of them |
+
+**Moving pads.** Drag a pad onto another pad to swap them (INST, level,
+pan, mode and everything else). Hold Option (Alt) while you let go to copy
+instead.
+
+**Editing several pads.** Shift-click (or Cmd-click) pads to pick several
+(yellow frames). PAD EDIT then says "N pads picked" and every change, such
+as INST, level, pan or mode, goes to all of them.
+
+**LIST page keys.** Up / Down move, Shift extends the selection, Enter opens
+the block, Delete removes. Double-click a Level or Transp. cell to type a
+new value (for all picked rows). **From folder...** fills the INST's layers
+from a folder of velocity WAVs (V1..V11 folders or names, `_a`/`_b` round
+robins), fitted into the 8 blocks.
+
 ### Saving to a USB flash drive
 
 **File > Save to USB flash drive…** (also on UTILITY / DATA) writes the bank
