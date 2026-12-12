@@ -37,7 +37,8 @@ python3 tests/run_all.py        # GUI tests skip without tkinter / a display
 
 | Path | Purpose |
 |---|---|
-| `mps10_gui.py` | The editor (§3). The only program in the top folder |
+| `mps10_gui.py` | Starts the editor (§3). The only program in the top folder |
+| `gui/` | The editor's window code. `app.py` builds the window and combines the controllers in `controllers/` (one mixin per job: undo history, files, pads, sound, blocks, clipboard, drag and drop, batch tools, MIDI). LCD screens are in `pages/` (one module per mode, with the `MODES` registry). Shared widgets, dialogs, panels, tables, the wave editor and the Connected mode window each have their own module, and `theme.py` holds colours, fonts and geometry |
 | `utilities/` | Everything that is not GUI: the data model, import/export, command-line tools and research scripts (below) |
 | `tests/` | `unittest` suite: `python3 tests/run_all.py` |
 | `docs/` | Screenshots used by the README and this guide |
