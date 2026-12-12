@@ -93,6 +93,7 @@ class TestLayoutSwitch(GuiCase):
         self.assertTrue(all(r[p][1] == r[0][1] for p in range(10)))
         # pads, modes and pages still work
         app.click_pad(5)
+        app.goto_page(2)            # clicking a pad keeps the page
         self.assertEqual(app.pad_idx, 5)
         self.assertIsInstance(app.page, G.PadEditPage)
         app.set_mode('inst')

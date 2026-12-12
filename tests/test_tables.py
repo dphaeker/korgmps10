@@ -184,6 +184,7 @@ class TestTablesGui(GuiCase):
         app = self.app
         app.set_mode('kit')
         app.click_pad(0)
+        app.goto_page(2)            # clicking a pad keeps the page
         pl = app.page.plist
         k = [p.label for p in pl.params].index('PAD Level')
         p = pl.params[k]

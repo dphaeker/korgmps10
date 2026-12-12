@@ -562,9 +562,9 @@ class Chooser(tk.Toplevel):
     """LCD-style selection list (like INST SELECT / SAMPLE SELECT) with a
     filter box. Calls on_pick(raw) and closes."""
 
-    def __init__(self, app, title, choices, current, on_pick):
+    def __init__(self, app, title, choices, current, on_pick, multi=False):
         super().__init__(app)
-        self.app, self.on_pick = app, on_pick
+        self.app, self.on_pick, self.multi = app, on_pick, multi
         self.choices = choices
         self.title(title)
         self.configure(bg=LCD_BG)
@@ -586,11 +586,14 @@ class Chooser(tk.Toplevel):
                              selectbackground='#123d22',
                              selectforeground=LCD_CURSOR, activestyle='none',
                              highlightthickness=1, highlightcolor=LCD_BOX,
-                             relief='flat', width=44, height=16)
+                             relief='flat', width=44, height=16,
+                             selectmode='extended' if multi else 'browse')
         sb = AutoScrollbar(body, self.lb, command=self.lb.yview)
         self.lb.configure(yscrollcommand=sb.set)
         self.lb.pack(side='left', fill='both', expand=True)
-        tk.Label(self, text='Enter / double-click = select    Esc = cancel',
+        tk.Label(self, text=('Shift / Cmd-click to pick several, then Enter.'
+                             '    Esc = cancel') if multi else
+                 'Enter / double-click = select    Esc = cancel',
                  bg=LCD_TAB, fg=LCD_DIM, font=F_LCD_S).pack(fill='x')
         self.lb.bind('<Double-Button-1>', lambda e: self.ok())
         for w in (self, ent, self.lb):
@@ -636,6 +639,10 @@ class Chooser(tk.Toplevel):
         sel = self.lb.curselection()
         if not sel:
             return
+        if self.multi:
+            raws = [self.items[i] for i in sel]
+            self.destroy()
+            return self.on_pick(raws)
         raw = self.items[sel[0]]
         self.destroy()
         self.on_pick(raw)
@@ -2640,6 +2647,8 @@ class LayerListPage(InstBase):
             r, c = cells[-1] if len(cells) == 1 else cells[0]
             cell = app.layout_rows()[r]['cells'][c]
             app.layer, app.block = r, cell[2]
+            if len(cells) == 1 and app.prefs.get('audio_on', True):
+                app.play_block()
 
     def _open_key(self, e):
         iid = self.tree.focus()
@@ -3051,18 +3060,31 @@ class _List(tk.Frame):
         self.items = []
 
     def set_items(self, items, hot=()):
+        keep = set(self.selected_all()) if getattr(self, 'keep_multi',
+                                                   False) else set()
         self.items = items
         self.lb.delete(0, 'end')
         for n, (raw, lab) in enumerate(items):
             self.lb.insert('end', ('● ' if raw in hot else '   ') + lab)
             if raw in hot:
                 self.lb.itemconfigure(n, foreground='#ffd27a')
+        if len(keep) > 1:               # a picked group survives refreshes
+            for n, (raw, _lab) in enumerate(items):
+                if raw in keep:
+                    self.lb.selection_set(n)
 
     def selected(self):
         s = self.lb.curselection()
         return self.items[s[0]][0] if s and s[0] < len(self.items) else None
 
+    def selected_all(self):
+        return [self.items[i][0] for i in self.lb.curselection()
+                if i < len(self.items)]
+
     def show(self, raw):
+        if getattr(self, 'keep_multi', False) and \
+                len(self.lb.curselection()) > 1:
+            return                      # keep a picked group of samples
         raws = [r for r, _l in self.items]
         self.lb.selection_clear(0, 'end')
         if raw in raws:
@@ -3125,6 +3147,8 @@ class LibraryPanel(tk.Frame):
         self.filelist.pack(fill='both', expand=True)
         self.lists = {'kit': self.kits, 'inst': self.insts,
                       'sample': self.samples, 'file': self.filelist}
+        for l in self.lists.values():
+            l.keep_multi = l in (self.samples, self.filelist)
         for kind, l in self.lists.items():
             if kind in ('sample', 'file'):           # Shift / Cmd-click: several
                 l.lb.configure(selectmode='extended')
@@ -3327,12 +3351,13 @@ class LibraryPanel(tk.Frame):
         i = lb.nearest(e.y)
         if i < 0 or i >= lb.size():
             return 'break'
-        lb.selection_clear(0, 'end')
-        lb.selection_set(i)
+        if not (kind == 'sample' and i in lb.curselection()):
+            lb.selection_clear(0, 'end')
+            lb.selection_set(i)
         lb.activate(i)
-        raw = self.lists[kind].selected()
-        if raw is None:
-            return 'break'
+        raw = self.lists[kind].items[i][0]
+        if kind == 'sample' and len(lb.curselection()) > 1:
+            return self._multi_sample_menu(e)
         m = tk.Menu(self, tearoff=0)
         word = {'kit': 'kit', 'inst': 'INST', 'sample': 'sample'}[kind]
         m.add_command(label='Go to this %s' % word,
@@ -3352,6 +3377,38 @@ class LibraryPanel(tk.Frame):
                              'inst': 'Delete INST...',
                              'sample': 'Delete sample...'}[kind],
                       command=lambda: self.app.delete_item(kind, raw))
+        self._ctx = m
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+        return 'break'
+
+    def _multi_sample_menu(self, e):
+        """Right-click on a group of picked samples."""
+        app = self.app
+        app.focus_area = 'lib:sample'
+        raws = self.lists['sample'].selected_all()
+        n = len(raws)
+        nums = [F.SAMPLE_USER_BASE + r for r in raws]
+        ok = 'normal' if app.inst_idx is not None else 'disabled'
+        m = tk.Menu(self, tearoff=0)
+        m.add_command(label='%d samples picked' % n, state='disabled')
+        m.add_separator()
+        m.add_command(label='Put on the picked blocks (in order)', state=ok,
+                      command=lambda: app.set_blocks_samples(nums))
+        m.add_command(label='Add to the layer list as round robins',
+                      state=ok, command=lambda: app.add_samples(nums))
+        m.add_command(label='Add to the layer list as velocity layers',
+                      state=ok,
+                      command=lambda: app.add_samples(nums, as_layers=True))
+        m.add_command(label='New INST from these samples',
+                      command=lambda: app.new_inst_from_samples(raws))
+        m.add_separator()
+        m.add_command(label='Copy %d samples' % n, command=app.copy)
+        m.add_separator()
+        m.add_command(label='Delete %d samples...' % n,
+                      command=lambda: app.delete_samples(raws))
         self._ctx = m
         try:
             m.tk_popup(e.x_root, e.y_root)
@@ -4254,8 +4311,7 @@ class SampleSpec(TableSpec):
                 None,
                 ('Rename %d...' % len(ids), lambda: RenameDialog(
                     app, 'sample', ids, self.table.refresh)),
-                ('Delete...', lambda: [app.delete_item('sample', s)
-                                       for s in sorted(ids, reverse=True)])]
+                ('Delete...', lambda: app.delete_samples(ids))]
 
 
 class PadSpec(TableSpec):
@@ -5450,11 +5506,114 @@ class App(tk.Tk):
 
     def choose_blocks_sample(self):
         cells = self.target_cells()
-        if cells:
-            Chooser(self, 'Sample for %d block%s' % (
-                len(cells), '' if len(cells) == 1 else 's'),
-                self.sample_choices(), None,
-                lambda v: self.set_blocks_sample(v, cells))
+        if not cells:
+            return
+        one = len(cells) == 1
+        Chooser(self, 'Sample%s for %d block%s' % (
+            '' if one else 's', len(cells), '' if one else 's'),
+            self.sample_choices(), None,
+            lambda v: self.set_blocks_samples(v, cells), multi=True)
+
+    def set_blocks_samples(self, nums, cells=None):
+        """One sample: onto every picked block. Several: the first onto the
+        first picked block, the second onto the second, and so on; samples
+        left over are added as round robins of the last picked layer."""
+        nums = list(nums)
+        cells = cells or self.target_cells()
+        if not nums or not cells or self.inst_idx is None:
+            return
+        if len(nums) == 1:
+            return self.set_blocks_sample(nums[0], cells)
+        rows = self.layout_rows()
+        buf = self.bank.buf['instrument']
+        b = F.record_offset('instrument', self.inst_idx) + self._osc_base()
+        pairs = list(zip(cells, nums))
+        self.label_next('Set samples of %d blocks' % len(pairs))
+        for (r, c), num in pairs:
+            F.set_field(buf, b + 84 + 16 * rows[r]['cells'][c][2], 'u16', num)
+        self.bank.mark_dirty('instrument')
+        rest = nums[len(pairs):]
+        if rest:
+            self.commit()
+            self.add_samples(rest, layer=cells[-1][0])
+            self.flash('%d samples on the picked blocks, %d added as round '
+                       'robins' % (len(pairs), len(rest)))
+        else:
+            self.after_param_change(None, rebuild=True)
+            self.flash('%d samples put on %d blocks%s' % (
+                len(pairs), len(pairs), '' if len(cells) == len(pairs) else
+                ' (%d picked blocks left as they were)'
+                % (len(cells) - len(pairs))))
+
+    def new_inst_from_samples(self, raws):
+        """A new INST with these samples as velocity layers (first =
+        loudest)."""
+        name = F.read_name(self.bank.buf['sample'], 'sample', raws[0])
+        self.label_next('New INST from %d samples' % len(raws))
+        try:
+            ii = self._inst_from_sample(name, F.SAMPLE_USER_BASE + raws[0])
+        except ValueError as e:
+            return self.flash(str(e))
+        if len(raws) > 1:
+            self.commit()
+            self.add_samples([F.SAMPLE_USER_BASE + r for r in raws[1:]],
+                             layer=0, inst=ii, osc_base=F.OSC1_BASE,
+                             as_layers=True)
+        self.set_inst(ii)
+        self.mode = 'inst'
+        self.render_lcd()
+        return ii
+
+    def delete_samples(self, raws, ask=True):
+        """Delete several samples with one question and one undo step.
+        Highest number first, so the numbers still to go do not shift."""
+        raws = sorted(set(raws), reverse=True)
+        if len(raws) == 1:
+            return self.delete_item('sample', raws[0], ask)
+        b = self.bank
+        if b is None or not raws:
+            return False
+        self.commit()
+        blocks = sum(MD.blocks_using_sample(b, r) for r in raws)
+        msg = ('Delete %d samples (%s)?\n\n' % (len(raws), ', '.join(
+            '%04d' % r for r in sorted(raws)[:12]) +
+            (' ...' if len(raws) > 12 else '')))
+        if blocks:
+            msg += '%d block(s) point at them and will be left empty.\n\n' \
+                % blocks
+        msg += ('Later samples move down so the numbering has no gap, and '
+                'INSTs that use them are updated. Because WAV files are '
+                'renamed, the bank is saved right away. A backup of every '
+                '.dat file is made first.')
+        if ask and not messagebox.askyesno('Delete samples', msg,
+                                           icon='warning', parent=self):
+            return False
+        moves, cleared = [], 0
+        for r in raws:
+            try:
+                res = MD.delete_sample(b, r)
+            except Exception as e:
+                messagebox.showerror('Delete samples', str(e), parent=self)
+                break
+            moves += [UN.FileMove(a, z) for a, z in res['moves']]
+            cleared += res['cleared']
+            if self.sample_idx is not None and self.sample_idx > r:
+                self.sample_idx -= 1
+        self.commit('Delete %d samples' % len(raws), merge=False, saved=True,
+                    moves=moves)
+        left = b.valid_indices('sample')
+        if left and self.sample_idx not in left:
+            self.sample_idx = min(left, key=lambda i: abs(i - raws[-1]))
+        if self.library is not None:
+            self.library.last = None
+            self.library.samples.lb.selection_clear(0, 'end')
+        self._usage = None
+        self.update_status()
+        self.redraw_pads()
+        self.render_lcd()
+        self.flash('%d samples deleted and saved, %d block(s) cleared.'
+                   % (len(raws), cleared), ms=8000)
+        return True
 
     def spread_velocities(self):
         def fn(layers, spares):
@@ -5841,9 +6000,14 @@ class App(tk.Tk):
                             F.read_name(self.bank.buf['instrument'],
                                         'instrument', raw)}
                 else:
+                    many = self.library.lists['sample'].selected_all()
                     clip = {'kind': 'sample', 'idx': raw, 'label':
                             'sample %s' % F.read_name(
                                 self.bank.buf['sample'], 'sample', raw)}
+                    if len(many) > 1:
+                        clip = {'kind': 'samples', 'idx': many[0],
+                                'many': many,
+                                'label': '%d samples' % len(many)}
         else:
             pads = sorted(self.sel_pads) or [self.pad_idx]
             o = F.record_offset('kit', self.kit_idx) + 640
@@ -5872,6 +6036,8 @@ class App(tk.Tk):
         if area == 'blocks':
             if k == 'blocks':
                 return 'Paste %s' % c['label']
+            if k == 'samples':
+                return 'Paste %s onto the blocks' % c['label']
             if k == 'sample':
                 return 'Paste %s onto the blocks' % c['label']
             if k == 'inst':
@@ -5903,6 +6069,9 @@ class App(tk.Tk):
         if area == 'blocks':
             if k == 'blocks':
                 return self.paste_blocks(c['layers'])
+            if k == 'samples':
+                return self.set_blocks_samples(
+                    [F.SAMPLE_USER_BASE + r for r in c['many']])
             if k == 'sample':
                 return self.set_blocks_sample(
                     F.SAMPLE_USER_BASE + c['idx'])
@@ -6241,8 +6410,10 @@ class App(tk.Tk):
             tag = 'pad%d' % p
             c.tag_bind(tag, '<Button-1>',
                        lambda e, p=p: self.click_pad(p, e))
+            # a quick second click plays again (open the INST from the
+            # right-click menu or with EDIT)
             c.tag_bind(tag, '<Double-Button-1>',
-                       lambda e, p=p: self.pad_to_inst(p))
+                       lambda e, p=p: self.click_pad(p, e))
             for seq in RIGHT_CLICK:
                 c.tag_bind(tag, seq, lambda e, p=p: self.pad_menu(p, e))
             c.tag_bind(tag, '<B1-Motion>', self._pad_motion)
@@ -6696,8 +6867,6 @@ class App(tk.Tk):
                     min(self.sel_pads)
             self._follow_pad()
             self._pad_press = None
-            if self.mode == 'kit':
-                self.page_idx['kit'] = 2
             self.redraw_pads()
             self.render_lcd()
             return
@@ -6706,10 +6875,12 @@ class App(tk.Tk):
             self._pad_press = (p, self.unit.canvasx(event.x),
                                self.unit.canvasy(event.y))
         vel = self.click_velocity(p, event)
+        num = self.pad_inst_number(p)
+        same = p == self.pad_idx and self.inst_idx is not None and \
+            num == F.INST_USER_BASE + self.inst_idx
         self.pad_idx = p
-        self._follow_pad()
-        if self.mode == 'kit':
-            self.page_idx['kit'] = 2                      # PAD EDIT
+        if not same:                    # keep the picked block on replays
+            self._follow_pad()
         self.redraw_pads()
         self.render_lcd()
         self.play_pad(p, vel)
