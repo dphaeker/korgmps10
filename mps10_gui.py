@@ -1081,8 +1081,11 @@ class UsbExportDialog(_Dialog):
         tk.Label(self, text=self.STEPS, bg=LCD_BG, fg=LCD_DIM, font=F_LCD_S,
                  justify='left', anchor='nw').pack(fill='x', padx=12,
                                                    pady=(10, 0))
-        self.button('Cancel', self.destroy)
+        self.busy = self.stop = False
+        self.button('Cancel', self.cancel)
         self.ok_btn = self.button('Save', self.run)
+        self.bind('<Escape>', lambda e: self.cancel())
+        self.protocol('WM_DELETE_WINDOW', self.cancel)
         for v in (self.root, self.name):
             v.trace_add('write', lambda *a: self.refresh())
         self.refresh()
@@ -1093,6 +1096,13 @@ class UsbExportDialog(_Dialog):
              'name > Execute. Importing replaces ALL user data on the\n'
              'MPS-10, so export the device\'s own data first if you want to '
              'keep a copy.')
+
+    def cancel(self):
+        """While copying, stop the copy (export cleans up), else close."""
+        if self.busy:
+            self.stop = True
+        else:
+            self.destroy()
 
     def browse(self):
         d = filedialog.askdirectory(
@@ -1138,20 +1148,39 @@ class UsbExportDialog(_Dialog):
                 % p['name'], parent=self):
             return
         root = U.drive_root(self.root.get())
+        if self.busy:
+            return
+        self.busy, self.stop = True, False
         self.ok_btn.enabled = False
         self.ok_btn.draw()
 
         def prog(done, total):
-            self.status.configure(text='Copying %d of %d files...'
-                                  % (done, total))
-            self.update()
+            try:
+                self.status.configure(
+                    text='Copying %d of %d files...  (Cancel / Esc stops '
+                    'it; nothing is left half-written)' % (done, total))
+                self.update()
+            except tk.TclError:
+                return False
+            return not self.stop
         try:
             dest = U.export(self.app.bank, root, p['name'], prog)
+        except U.Cancelled:
+            self.busy = False
+            self.app.flash('Save to USB stopped. Nothing was written.', 8000)
+            if self.winfo_exists():
+                self.destroy()
+            return
         except (OSError, ValueError) as e:
+            self.busy = False
+            if not self.winfo_exists():
+                return messagebox.showerror('Save to USB', str(e),
+                                            parent=self.app)
             messagebox.showerror('Save to USB', str(e), parent=self)
             self.ok_btn.enabled = True
             self.ok_btn.draw()
             return
+        self.busy = False
         self.destroy()
         self.app.flash('Saved to %s' % dest, 10000)
         messagebox.showinfo('Save to USB', 'Saved "%s" to\n%s\n\n%s\n\n'
