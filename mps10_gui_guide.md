@@ -251,10 +251,28 @@ bar, or Shift + mouse wheel) to reach the sections that don't fit.
 
 **Resizing.** The window can be any size. Drag the dark dividers between
 the library, the unit and the inspector to give each more or less room.
-When the unit doesn't fit, it gets scroll bars (the mouse wheel scrolls it
-too).
+When the unit doesn't fit, it scrolls (mouse wheel, or Shift + wheel
+sideways). Scroll bars stay hidden until they're used: they appear while
+the pointer is over something that can scroll, and fade out again after a
+moment.
 
 **View** menu: show or hide either panel (remembered).
+
+### Two layouts
+
+**View > Layout** switches between two looks (the choice is remembered):
+
+- **MPS-10 panel** (default): pads arranged like the device, the screen in
+  the middle with knobs and hardware-style buttons.
+- **Compact**: pads 1-10 in one row across the top, A-D, the pedal and
+  STOP ALL in a second row, and a larger screen below with a column of
+  plain buttons (MODE, PAGE ◀ ▶, VALUE − + and Enter, Edit / Exit, record
+  Prev / Next, Write).
+
+![Compact layout](docs/layout_compact.png)
+
+The library and inspector panels, drag and drop, and undo work the same in
+both.
 
 ### Undo and redo
 

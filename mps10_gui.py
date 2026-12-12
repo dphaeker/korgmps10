@@ -109,12 +109,15 @@ PAD_LONG = ['PAD %d' % (i + 1) for i in range(10)] + \
            ['TRIG A', 'TRIG B', 'TRIG C', 'TRIG D', 'PEDAL']
 
 WIN_W = 1280
-LCD_W, LCD_H = 560, 400            # the centre screen
+SIDE_W = 170                       # width of pads 1 and 2 beside the screen
+LCD_H = 400                        # the centre screen (its width fills in)
 CC_Y, CC_H = 10, 38                # CC pads 7-10
 MID_Y, MID_H = 56, 96              # pads 3-6
 EXT_H, PED_H, GAP = 54, 44, 16     # triggers A-D, pedal / STOP ALL
-PANEL_W, PANEL_H = LCD_W + 214, LCD_H + 78
-PANEL_X, PANEL_Y = (WIN_W - PANEL_W) // 2, MID_Y + MID_H + 8
+PANEL_X = 12 + SIDE_W + 10
+PANEL_W, PANEL_H = WIN_W - 2 * PANEL_X, LCD_H + 78
+LCD_W = PANEL_W - 214
+PANEL_Y = MID_Y + MID_H + 8
 BOT_Y, BOT_H = PANEL_Y, PANEL_H - (GAP + EXT_H + GAP + PED_H)
 UNIT_H = PANEL_Y + PANEL_H + 12
 WIN_H = UNIT_H + 56
@@ -145,6 +148,35 @@ def pad_rects():
     return r
 
 
+# Compact layout: every pad in two rows across the top, a big screen below
+# with plain buttons beside it.
+C_ROW1_H, C_ROW2_H, C_GAP = 76, 44, 6
+C_SIDE_W = 150                     # button column left of the screen
+C_LCD_Y = 10 + C_ROW1_H + C_GAP + C_ROW2_H + 12
+C_LCD_W = WIN_W - 24 - C_SIDE_W - 12
+C_LCD_H = 470
+C_UNIT_H = C_LCD_Y + C_LCD_H + 18
+
+
+def pad_rects_compact():
+    """{pad: rect} plus the STOP ALL rect for the compact layout: pads 1-10
+    in the first row, A-D and the pedal (then STOP ALL) in the second."""
+    r = {}
+    w1 = (WIN_W - 24 - 9 * C_GAP) / 10.0
+    y = 10
+    for i in range(10):
+        x = 12 + i * (w1 + C_GAP)
+        r[i] = (x, y, x + w1, y + C_ROW1_H)
+    w2 = (WIN_W - 24 - 5 * C_GAP) / 6.0
+    y = 10 + C_ROW1_H + C_GAP
+    for k, p in enumerate((10, 11, 12, 13, 14)):
+        x = 12 + k * (w2 + C_GAP)
+        r[p] = (x, y, x + w2, y + C_ROW2_H)
+    x = 12 + 5 * (w2 + C_GAP)
+    stop = (x, y, x + w2, y + C_ROW2_H)
+    return r, stop
+
+
 # ------------------------------------------------------------ helpers ------
 def clamp(v, lo, hi):
     return max(lo, min(hi, v))
@@ -164,6 +196,99 @@ def fmt_cents(v):
 
 def parse_cents(s):
     return int(round(float(s) * 100))
+
+
+class AutoScrollbar(tk.Scrollbar):
+    """A thin scroll bar that floats over the right (or bottom) edge of the
+    widget it scrolls and stays hidden until it's used: it shows while the
+    pointer is over that widget or the content scrolls, and only when there
+    is something to scroll. It hides again shortly after."""
+
+    HIDE_MS = 1200
+
+    def __init__(self, master, target, orient='vertical', width=10, **kw):
+        super().__init__(master, orient=orient, width=width, **kw)
+        self.target = target
+        self.orient = orient
+        self._range = (0.0, 1.0)
+        self._shown = False
+        self._job = None
+        self._inside = False
+        for w in (target, self):
+            w.bind('<Enter>', self._enter, add='+')
+            w.bind('<Leave>', self._leave, add='+')
+        self.bind('<ButtonPress-1>', lambda e: self._cancel(), add='+')
+
+    def needed(self):
+        lo, hi = self._range
+        return lo > 0.0 or hi < 1.0
+
+    def set(self, first, last):
+        new = (float(first), float(last))
+        moved = new != self._range
+        self._range = new
+        super().set(first, last)
+        if not self.needed():
+            self._hide()
+        elif moved and self._shown is False and self._inside:
+            self._show()
+        elif moved and self._shown:
+            self._later()
+
+    def _enter(self, e=None):
+        self._inside = True
+        self._cancel()
+        if self.needed():
+            self._show()
+
+    def _leave(self, e=None):
+        self._inside = False
+        self._later()
+
+    def _show(self):
+        if self._shown or not self.target.winfo_exists():
+            return
+        if self.orient == 'vertical':
+            self.place(in_=self.target, relx=1.0, rely=0.0, relheight=1.0,
+                       anchor='ne')
+        else:
+            self.place(in_=self.target, relx=0.0, rely=1.0, relwidth=1.0,
+                       anchor='sw')
+        self.lift()
+        self._shown = True
+
+    def _hide(self):
+        self._cancel()
+        if self._shown:
+            self.place_forget()
+            self._shown = False
+
+    def _cancel(self):
+        if self._job is not None:
+            try:
+                self.after_cancel(self._job)
+            except tk.TclError:
+                pass
+            self._job = None
+
+    def _later(self):
+        self._cancel()
+        try:
+            self._job = self.after(self.HIDE_MS, self._timeout)
+        except tk.TclError:
+            pass
+
+    def _timeout(self):
+        self._job = None
+        try:
+            px, py = self.winfo_pointerxy()
+            over = self.winfo_containing(px, py)
+        except (tk.TclError, KeyError):
+            over = None
+        if over is self or (self._inside and self.needed()):
+            self._later()                       # still in use
+        else:
+            self._hide()
 
 
 def fx_name(t):
@@ -317,6 +442,47 @@ class PanelButton(tk.Canvas):
             self.command()
 
 
+class FlatButton(tk.Label):
+    """A plain, modern button for the compact layout (a Label, so colours
+    work on macOS too). Same set_lit() as PanelButton: lit = highlighted."""
+
+    BG, HOVER, DOWN, FG = '#2b2d33', '#373a42', '#1e1f23', '#e6e6ea'
+
+    def __init__(self, parent, text, command, width=None, font=None,
+                 lit_color='#2d6cb5'):
+        super().__init__(parent, text=text, bg=self.BG, fg=self.FG,
+                         font=font or (FONT, 10, 'bold'), padx=10, pady=5,
+                         cursor='hand2', width=width or 0)
+        self.command, self.lit, self.lit_color = command, False, lit_color
+        self._hover = False
+        self.bind('<Enter>', lambda e: self._set_hover(True))
+        self.bind('<Leave>', lambda e: self._set_hover(False))
+        self.bind('<ButtonPress-1>', lambda e: self.configure(bg=self.DOWN))
+        self.bind('<ButtonRelease-1>', self._release)
+
+    def _colour(self):
+        if self.lit:
+            return self.lit_color
+        return self.HOVER if self._hover else self.BG
+
+    def _set_hover(self, on):
+        self._hover = on
+        self.configure(bg=self._colour())
+
+    def _release(self, e):
+        self.configure(bg=self._colour())
+        if 0 <= e.x <= self.winfo_width() and 0 <= e.y <= self.winfo_height():
+            self.command()
+
+    def set_lit(self, lit, color=None):
+        self.lit = lit
+        if color is not None and color != LED_RED:
+            self.lit_color = color
+        elif color == LED_RED:
+            self.lit_color = '#b33a3a'
+        self.configure(bg=self._colour())
+
+
 class Knob(tk.Canvas):
     """Rotary knob: drag up/down or use the mouse wheel to turn; click to
     press (the VALUE knob's ENTER)."""
@@ -414,10 +580,9 @@ class Chooser(tk.Toplevel):
                              selectforeground=LCD_CURSOR, activestyle='none',
                              highlightthickness=1, highlightcolor=LCD_BOX,
                              relief='flat', width=44, height=16)
-        sb = tk.Scrollbar(body, command=self.lb.yview)
+        sb = AutoScrollbar(body, self.lb, command=self.lb.yview)
         self.lb.configure(yscrollcommand=sb.set)
         self.lb.pack(side='left', fill='both', expand=True)
-        sb.pack(side='left', fill='y')
         tk.Label(self, text='Enter / double-click = select    Esc = cancel',
                  bg=LCD_TAB, fg=LCD_DIM, font=F_LCD_S).pack(fill='x')
         self.lb.bind('<Double-Button-1>', lambda e: self.ok())
@@ -696,10 +861,9 @@ class BatchImportDialog(_Dialog):
         wrap = tk.Frame(self, bg=LCD_BG)
         wrap.pack(fill='both', expand=True, padx=12, pady=(0, 6))
         self.canvas = tk.Canvas(wrap, bg=LCD_BG, highlightthickness=0)
-        sb = tk.Scrollbar(wrap, command=self.canvas.yview)
-        self.canvas.configure(yscrollcommand=sb.set)
-        sb.pack(side='right', fill='y')
         self.canvas.pack(side='left', fill='both', expand=True)
+        sb = AutoScrollbar(wrap, self.canvas, command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=sb.set)
         self.inner = tk.Frame(self.canvas, bg=LCD_BG)
         self.canvas.create_window(0, 0, window=self.inner, anchor='nw')
         self.inner.bind('<Configure>', lambda e: self.canvas.configure(
@@ -1013,9 +1177,8 @@ class ParamList(tk.Frame):
             canvas.configure(height=need)
         self._scrollable = height is not None and need > height
         if self._scrollable:
-            sb = tk.Scrollbar(self, command=canvas.yview, width=8)
+            sb = AutoScrollbar(self, canvas, command=canvas.yview, width=8)
             canvas.configure(yscrollcommand=sb.set)
-            sb.pack(side='right', fill='y')
         for w in (canvas, self.inner):
             self._bind_scroll(w)
         self.paint()
@@ -1208,10 +1371,9 @@ class LcdList(tk.Frame):
                              highlightthickness=1, highlightbackground=LCD_BOX,
                              highlightcolor=LCD_BOX, relief='flat',
                              height=height, exportselection=False)
-        sb = tk.Scrollbar(self, command=self.lb.yview, width=8)
+        sb = AutoScrollbar(self, self.lb, command=self.lb.yview, width=8)
         self.lb.configure(yscrollcommand=sb.set)
         self.lb.pack(side='left', fill='both', expand=True)
-        sb.pack(side='left', fill='y')
         for _raw, lab in items:
             self.lb.insert('end', lab)
         self.show(current)
@@ -2337,6 +2499,7 @@ MODES = {
     'sample': [SampleTopPage, SampleEditPage],
     'utility': [DataPage, CategoryPage, SampleCategoryPage],
 }
+LAYOUTS = ('panel', 'compact')
 MODE_LABELS = [('kit', 'KIT'), ('inst', 'INST'), ('sample', 'SAMPLE'),
                ('utility', 'UTILITY')]
 
@@ -2413,10 +2576,9 @@ class _List(tk.Frame):
                              highlightthickness=1, highlightbackground=LCD_BOX,
                              relief='flat', exportselection=False,
                              height=height)
-        sb = tk.Scrollbar(box, command=self.lb.yview, width=8)
+        sb = AutoScrollbar(box, self.lb, command=self.lb.yview, width=8)
         self.lb.configure(yscrollcommand=sb.set)
         self.lb.pack(side='left', fill='both', expand=True)
-        sb.pack(side='left', fill='y')
         self.items = []
 
     def set_items(self, items, hot=()):
@@ -2928,13 +3090,12 @@ class InspectorPanel(tk.Frame):
         wrap.pack(fill='both', expand=True)
         self.canvas = tk.Canvas(wrap, bg=PANEL_BG, highlightthickness=0,
                                 height=40)
-        sy = tk.Scrollbar(wrap, command=self.canvas.yview, width=10)
-        sx = tk.Scrollbar(wrap, command=self.canvas.xview, width=10,
-                          orient='horizontal')
-        self.canvas.configure(yscrollcommand=sy.set, xscrollcommand=sx.set)
         self.canvas.grid(row=0, column=0, sticky='nsew')
-        sy.grid(row=0, column=1, sticky='ns')
-        sx.grid(row=1, column=0, sticky='ew')
+        sy = AutoScrollbar(wrap, self.canvas, command=self.canvas.yview,
+                           width=10)
+        sx = AutoScrollbar(wrap, self.canvas, command=self.canvas.xview,
+                           width=10, orient='horizontal')
+        self.canvas.configure(yscrollcommand=sy.set, xscrollcommand=sx.set)
         wrap.rowconfigure(0, weight=1)
         wrap.columnconfigure(0, weight=1)
         _wheel_scroll(self.canvas)
@@ -3055,6 +3216,9 @@ class App(tk.Tk):
         self._usage = None
         self._block_grids = []
         self.library = self.inspector = None
+        self.layout = S.get('layout') if S.get('layout') in LAYOUTS else \
+            'panel'
+        self._set_layout_sizes()
         self.history = None
         self._next_label = None
         self._build_menu()
@@ -3191,6 +3355,14 @@ class App(tk.Tk):
         vw.add_checkbutton(label='Inspector panel (pad, velocity, layout, FX)',
                            variable=self.v_insp,
                            command=lambda: self.toggle_panel('inspector'))
+        vw.add_separator()
+        self.v_layout = tk.StringVar(value=self.layout)
+        vw.add_radiobutton(label='Layout: MPS-10 panel', value='panel',
+                           variable=self.v_layout,
+                           command=lambda: self.set_layout('panel'))
+        vw.add_radiobutton(label='Layout: compact (pads on top, big screen)',
+                           value='compact', variable=self.v_layout,
+                           command=lambda: self.set_layout('compact'))
         mb.add_cascade(label='View', menu=vw)
         self.config(menu=mb)
         self.menubar = mb
@@ -3229,7 +3401,7 @@ class App(tk.Tk):
             self.main.add(self.library, width=LIB_W, minsize=200,
                           stretch='never')
         self.main.add(self.right, minsize=320, stretch='always')
-        self.right.add(self.unit_box, height=UNIT_H, minsize=160,
+        self.right.add(self.unit_box, height=self.unit_h, minsize=160,
                        stretch='always')
         if self.v_insp.get():
             self.right.add(self.inspector, height=INSP_H, minsize=120,
@@ -3238,7 +3410,7 @@ class App(tk.Tk):
             self._sized = True
             sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
             w = WIN_W + 16 + (LIB_W + 6 if self.v_lib.get() else 0)
-            h = 64 + UNIT_H + (INSP_H + 6 if self.v_insp.get() else 0)
+            h = 64 + self.unit_h + (INSP_H + 6 if self.v_insp.get() else 0)
             self.geometry('%dx%d' % (min(w, sw - 20), min(h, sh - 80)))
 
     def toggle_panel(self, which):
@@ -3533,22 +3705,27 @@ class App(tk.Tk):
     def _build_unit(self):
         box = tk.Frame(self.right, bg=BODY)
         self.unit_box = box
-        c = tk.Canvas(box, width=WIN_W, height=UNIT_H, bg=BODY,
-                      highlightthickness=0,
-                      scrollregion=(0, 0, WIN_W, UNIT_H))
-        sy = tk.Scrollbar(box, command=c.yview, width=12)
-        sx = tk.Scrollbar(box, command=c.xview, width=12, orient='horizontal')
-        c.configure(yscrollcommand=sy.set, xscrollcommand=sx.set)
+        uh = self.unit_h
+        c = tk.Canvas(box, width=WIN_W, height=uh, bg=BODY,
+                      highlightthickness=0, scrollregion=(0, 0, WIN_W, uh))
         c.grid(row=0, column=0, sticky='nsew')
-        sy.grid(row=0, column=1, sticky='ns')
-        sx.grid(row=1, column=0, sticky='ew')
+        sy = AutoScrollbar(box, c, command=c.yview, width=12)
+        sx = AutoScrollbar(box, c, command=c.xview, width=12,
+                           orient='horizontal')
+        c.configure(yscrollcommand=sy.set, xscrollcommand=sx.set)
         box.rowconfigure(0, weight=1)
         box.columnconfigure(0, weight=1)
         _wheel_scroll(c)
         self.unit = c
-        self.rects = pad_rects()
+        compact = self.layout == 'compact'
+        if compact:
+            self.rects, self.stop_rect = pad_rects_compact()
+        else:
+            self.rects = pad_rects()
+            self.stop_rect = (self.rects[12][0], self.rects[14][1],
+                              self.rects[13][2], self.rects[14][3])
         # body outline
-        c.create_rectangle(4, 4, WIN_W - 4, UNIT_H - 4, outline=BODY_EDGE,
+        c.create_rectangle(4, 4, WIN_W - 4, uh - 4, outline=BODY_EDGE,
                            width=2)
         for p, (x0, y0, x1, y1) in self.rects.items():
             tag = 'pad%d' % p
@@ -3556,36 +3733,133 @@ class App(tk.Tk):
                        lambda e, p=p: self.click_pad(p, e))
             c.tag_bind(tag, '<Double-Button-1>',
                        lambda e, p=p: self.pad_to_inst(p))
-        c.create_text(18, self.rects[10][1] - 8, anchor='w',
-                      text='EXTERNAL INPUTS', fill='#6a6a72',
-                      font=(FONT, 8, 'bold'))
-        rx = self.rects[12][0]
-        c.create_text(rx + 6, self.rects[12][1] - 8, anchor='w',
-                      text='EXTERNAL INPUTS', fill='#6a6a72',
-                      font=(FONT, 8, 'bold'))
+        if not compact:
+            c.create_text(18, self.rects[10][1] - 8, anchor='w',
+                          text='EXTERNAL INPUTS', fill='#6a6a72',
+                          font=(FONT, 8, 'bold'))
+            rx = self.rects[12][0]
+            c.create_text(rx + 6, self.rects[12][1] - 8, anchor='w',
+                          text='EXTERNAL INPUTS', fill='#6a6a72',
+                          font=(FONT, 8, 'bold'))
         self._build_stop_button()
-        self._build_panel()
+        if compact:
+            self._build_panel_compact()
+        else:
+            self._build_panel()
 
     def _build_stop_button(self):
         """STOP ALL at the lower right, mirroring the pedal pad."""
         c = self.unit
-        x0, x1 = self.rects[12][0], self.rects[13][2]
-        y0 = self.rects[14][1]
-        y1 = self.rects[14][3]
+        x0, y0, x1, y1 = self.stop_rect
         tag = 'stopall'
         c.create_rectangle(x0, y0, x1, y1, fill='#2b1a1c', outline='#0b0b0c',
                            width=2, tags=tag)
         cx = (x0 + x1) / 2.0
-        c.create_text(cx, (y0 + y1) / 2.0 - 3, text='■  STOP ALL',
-                      fill='#f0f0f3', font=(FONT, 13, 'bold'), tags=tag)
-        self.stop_led = c.create_rectangle(cx - 60, y1 - 9, cx + 60, y1 - 4,
+        c.create_text(cx, (y0 + y1) / 2.0 - 4, text='■  STOP ALL',
+                      fill='#f0f0f3', font=(FONT, 12, 'bold'), tags=tag)
+        self.stop_led = c.create_rectangle(cx - 36, y1 - 9, cx + 36, y1 - 4,
                                            fill=LED_OFF, outline='',
                                            tags=tag)
-        c.create_text(x1 - 8, y0 + 8, anchor='ne', text='Space',
-                      fill='#8a6a6e', font=(FONT, 8, 'bold'), tags=tag)
+        c.create_text(x1 - 6, y1 - 3, anchor='se', text='Space',
+                      fill='#8a6a6e', font=(FONT, 7, 'bold'), tags=tag)
         c.tag_bind(tag, '<Button-1>', lambda e: self.stop_all())
         c.tag_bind(tag, '<Enter>', lambda e: c.configure(cursor='hand2'))
         c.tag_bind(tag, '<Leave>', lambda e: c.configure(cursor=''))
+
+    def _set_layout_sizes(self):
+        if self.layout == 'compact':
+            self.LCD_W, self.LCD_H = C_LCD_W, C_LCD_H
+            self.unit_h = C_UNIT_H
+        else:
+            self.LCD_W, self.LCD_H = LCD_W, LCD_H
+            self.unit_h = UNIT_H
+        self.LCD_BODY_H = self.LCD_H - 30 - 24 - 6
+
+    def set_layout(self, name):
+        """Switch between the MPS-10 panel and the compact layout."""
+        if name not in LAYOUTS or name == self.layout:
+            return
+        self.layout = name
+        if hasattr(self, 'v_layout'):
+            self.v_layout.set(name)
+        self.save_prefs({'layout': name})
+        self._set_layout_sizes()
+        self._block_grids = []
+        self.page = None
+        old = self.unit_box
+        self._build_unit()
+        self.layout_panels()
+        old.destroy()
+        if self.v_insp.get():
+            self.update_idletasks()
+            try:
+                self.right.sash_place(0, 0, self.unit_h)
+            except tk.TclError:
+                pass
+        self.redraw_pads()
+        self.render_lcd()
+        self.update_status()
+        self._update_stop_led()
+
+    def _build_panel_compact(self):
+        """Compact layout: the screen fills the width under the pads, with a
+        column of plain buttons on its left."""
+        y = C_LCD_Y
+        col = tk.Frame(self.unit, bg=BODY)
+        self.unit.create_window(12, y, window=col, anchor='nw',
+                                width=C_SIDE_W, height=C_LCD_H + 8)
+
+        def head(text):
+            tk.Label(col, text=text, bg=BODY, fg='#8a8a92',
+                     font=(FONT, 8, 'bold'), anchor='w').pack(
+                         fill='x', pady=(6, 1))
+
+        def row():
+            f = tk.Frame(col, bg=BODY)
+            f.pack(fill='x', pady=1)
+            return f
+        head('MODE')
+        self.mode_btns = {}
+        for m, lab in MODE_LABELS:
+            b = FlatButton(col, lab, lambda m=m: self.set_mode(m))
+            b.pack(fill='x', pady=1)
+            self.mode_btns[m] = b
+        head('PAGE')
+        r = row()
+        FlatButton(r, '◀', lambda: self.turn_page(-1)).pack(
+            side='left', fill='x', expand=True, padx=(0, 1))
+        FlatButton(r, '▶', lambda: self.turn_page(1)).pack(
+            side='left', fill='x', expand=True, padx=(1, 0))
+        head('VALUE')
+        r = row()
+        FlatButton(r, '−', lambda: self.turn_value(-1)).pack(
+            side='left', fill='x', expand=True, padx=(0, 1))
+        FlatButton(r, '+', lambda: self.turn_value(1)).pack(
+            side='left', fill='x', expand=True, padx=(1, 0))
+        FlatButton(col, 'Enter', self.press_enter).pack(fill='x', pady=1)
+        r = row()
+        self.btn_edit = FlatButton(r, 'Edit', self.press_edit)
+        self.btn_exit = FlatButton(r, 'Exit', self.press_exit)
+        self.btn_edit.pack(side='left', fill='x', expand=True, padx=(0, 1))
+        self.btn_exit.pack(side='left', fill='x', expand=True, padx=(1, 0))
+        head('RECORD')
+        r = row()
+        self.btn_minus = FlatButton(r, '− Prev', lambda: self.step_record(-1))
+        self.btn_plus = FlatButton(r, 'Next +', lambda: self.step_record(1))
+        self.btn_minus.pack(side='left', fill='x', expand=True, padx=(0, 1))
+        self.btn_plus.pack(side='left', fill='x', expand=True, padx=(1, 0))
+        self.btn_write = FlatButton(col, 'Write (save)', self.save)
+        self.btn_write.pack(fill='x', pady=(10, 1))
+        # the screen
+        x = 12 + C_SIDE_W + 12
+        bez = tk.Frame(self.unit, bg='#050506', highlightthickness=1,
+                       highlightbackground='#55555c')
+        self.unit.create_window(x, y, window=bez, anchor='nw',
+                                width=self.LCD_W + 8, height=self.LCD_H + 8)
+        self.lcd = tk.Frame(bez, bg=LCD_BG, width=self.LCD_W,
+                            height=self.LCD_H)
+        self.lcd.pack_propagate(False)
+        self.lcd.place(x=3, y=3)
 
     def _build_panel(self):
         pf = tk.Frame(self.unit, bg=PANEL, width=PANEL_W, height=PANEL_H,
@@ -3852,12 +4126,30 @@ class App(tk.Tk):
             if self.bank:
                 num = self.pad_inst_number(p)
                 name = self.bank.inst_label(num)
-                c.create_text(cx, (y0 + y1) / 2.0 - (2 if small else 0),
-                              text=name, width=(x1 - x0) - 20,
+                tx, tw = cx, (x1 - x0) - 20
+                ty = (y0 + y1) / 2.0 - (2 if small else 0)
+                fnt = F_PAD_TXT if small else (FONT, 12, 'bold')
+                if self.layout == 'compact' and p < 10:
+                    ty = (y0 + 24 + y1 - 10) / 2.0   # under the number
+                    tw = (x1 - x0) - 12
+                    fnt = F_PAD_TXT
+                elif p >= 10:            # A-D, pedal: name beside the label
+                    if num == 0:
+                        name = 'OFF'
+                    lab_w = self._label_w(label) + 16
+                    tx = (x0 + lab_w + x1) / 2.0
+                    tw = x1 - x0 - lab_w - 8
+                c.create_text(tx, ty,
+                              text=name, width=tw,
                               fill='#7d7d84' if num == 0 else '#f0f0f3',
-                              font=F_PAD_TXT if small else (FONT, 12, 'bold'),
-                              justify='center', tags=tag)
+                              font=fnt, justify='center', tags=tag)
         c.tag_raise('pads')
+
+    def _label_w(self, text):
+        import tkinter.font as tkfont
+        if not hasattr(self, '_pad_font'):
+            self._pad_font = tkfont.Font(font=F_PAD_NUM)
+        return self._pad_font.measure(text)
 
     def click_pad(self, p, event=None):
         if self.bank is None:

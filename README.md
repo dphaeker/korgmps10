@@ -19,6 +19,8 @@ directly on the `.dat` files of an "All User Data" export
 - **Inspector panel (bottom).** The selected pad, its INST's velocity
   layers and block layout, and the kit's effects side by side, without
   paging.
+- **Two layouts** (View > Layout): the MPS-10 panel, or a compact one with
+  every pad across the top, a larger screen and plain buttons.
 - **Resizable window.** Drag the dividers between the panels; the unit
   scrolls when the window is small.
 - **Drag and drop.** Drag a sample, WAV file or INST onto a pad, a sample
