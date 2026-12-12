@@ -242,6 +242,41 @@ new value (for all picked rows). **From folder...** fills the INST's layers
 from a folder of velocity WAVs (V1..V11 folders or names, `_a`/`_b` round
 robins), fitted into the 8 blocks.
 
+### Tables, defaults and batch tools
+
+**Tables** (View > Tables…, Cmd/Ctrl-T) shows four tabs: Kits, INSTs,
+Samples and Pads (this kit). Click a heading to sort. Shift/Cmd-click to pick
+many rows. Double-click a cell to set that column on every picked row.
+Right-click for "Edit N items", "Set to default" and the tab's actions.
+
+The **Filter** box takes plain words (match anywhere) and column filters:
+`level<50`, `level>=80`, `name:snare` (contains), `category=Snare`,
+`mode!=Normal`. Toggles hide Init Kits, show only unused INSTs, or only the
+current kit's INSTs.
+
+**Set to default.** Right-click any parameter row on the screen for Edit…,
+Set to default, Copy value and Paste value.
+
+**Waveform editor** (Samples table, right-click > Waveform editor). Drag S
+(start) and L (loop). E marks where Crop cuts: a sample's End is tied to its
+WAV length, so it only changes by cropping. Fade in/out, Normalize, Zoom
+(wheel) and Play. Each WAV change keeps the old file for undo.
+
+**Level-match** (INSTs table or Block Layout right-click) measures each WAV,
+evens out round robins within a layer and spaces the layers in even dB
+steps. **Humanize round robins** lowers each round robin's level by a random
+0..N. **Velocity curve presets** (VELOCITY page > Curve preset, or the INSTs
+table): Linear, Natural, Soft touch, Hard touch, Compressed, No dynamics.
+
+**Kit templates.** Kits table > "Save layout as a kit template…" stores which pad each drum
+role (kick, snare, hats, toms…) uses. Settings > Kit template for imports
+picks the one folder imports use, and "Arrange by kit template" reorders a kit's
+pads to match.
+
+**Compare** two kits or two INSTs side by side, with "Only differences", and
+copy picked rows A to B or B to A. **Batch rename** (find/replace, regex,
+prefix, suffix, case) shows a preview before it changes anything.
+
 ### Saving to a USB flash drive
 
 **File > Save to USB flash drive…** (also on UTILITY / DATA) writes the bank
