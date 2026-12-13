@@ -196,3 +196,52 @@ def crop(path, first, last):
     finally:
         w.close()
     return last - first + 1
+
+
+def punch(path, window_ms=50.0):
+    """(peak dBFS, loudest *window_ms* RMS dBFS): how loud a drum hit
+    sounds, which whole-file RMS understates for short sounds like
+    hi-hats."""
+    params, data = _read(path)
+    vals = _to_ints(data, params.sampwidth)
+    if not vals:
+        return -120.0, -120.0
+    full = _full(params.sampwidth)
+    ch = max(1, params.nchannels)
+    win = max(1, int(params.framerate * window_ms / 1000.0)) * ch
+    sq = [v * v for v in vals]
+    best = s = sum(sq[:win])
+    for i in range(win, len(sq), ch):
+        s += sum(sq[i:i + ch]) - sum(sq[i - win:i - win + ch])
+        if s > best:
+            best = s
+    rms = math.sqrt(best / float(min(win, len(sq)))) / full
+    return _db(max(abs(v) for v in vals) / full), _db(rms)
+
+
+def gain(path, db):
+    """Scale the whole file by *db* dB."""
+    g = 10 ** (db / 20.0)
+    return _gain_ramp(path, lambda i, n: g)
+
+
+def balance_gains(groups, measure, target_db=-14.0, ceiling_db=-1.0,
+                  min_db=0.5):
+    """{key: gain dB} that raises quiet groups of WAVs (one INST's samples
+    each: {key: [paths]}) towards *target_db* loudest-50-ms loudness, one
+    gain per group so its velocity layers keep their dynamics, never past
+    *ceiling_db* peak. Groups are never turned down; gains under *min_db*
+    are left out. *measure(path)* -> (peak dB, punch dB)."""
+    out = {}
+    for key, paths in groups.items():
+        m = [measure(p) for p in paths]
+        if not m:
+            continue
+        peak = max(x[0] for x in m)
+        loud = max(x[1] for x in m)
+        if loud <= -119:
+            continue
+        g = min(target_db - loud, ceiling_db - peak)
+        if g >= min_db:
+            out[key] = round(g, 1)
+    return out

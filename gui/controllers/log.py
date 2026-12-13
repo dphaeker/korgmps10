@@ -22,7 +22,7 @@ TRACED = (
     # edits
     'copy', 'paste', 'cut_kits', 'set_pad_inst', 'toggle_pad', 'toggle_osc2',
     'undo', 'redo', 'match_levels', 'humanize', 'apply_vel_preset',
-    'set_template', 'save_kit_template', 'arrange_kit',
+    'set_template', 'save_kit_template', 'arrange_kit', 'balance_kits',
     # sound
     'play_pad', 'play_sample', 'play_inst', 'play_block',
     # windows
