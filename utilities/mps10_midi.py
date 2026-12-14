@@ -152,6 +152,9 @@ def parse(msg):
             return {'kind': 'sysex', 'channel': g, 'function': fn}
         return None
     kind = st & 0xF0
+    if kind == 0x90 and len(m) >= 3 and m[2] > 0:
+        return {'kind': 'note', 'channel': st & 0x0F, 'note': m[1],
+                'velocity': m[2]}
     if kind == 0xC0:
         return {'kind': 'program', 'channel': st & 0x0F, 'program': m[1]}
     if kind == 0xB0 and len(m) >= 3:
@@ -265,3 +268,12 @@ class Connection(object):
 
     def request_current_kit(self):
         self.send(dump_request(O_CUR_KIT, 0, self.g))
+
+    def request_utility(self):
+        """Ask for the Utility record (pad trigger settings and the rest)."""
+        self.send(dump_request(O_UTILITY, 0, self.g))
+
+    def send_utility(self, rec):
+        """Send a whole Utility record. Start from one the device sent:
+        every Utility setting in it is applied, not only the pads."""
+        self.send(dump(O_UTILITY, 0, rec, self.g))

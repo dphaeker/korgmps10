@@ -73,6 +73,8 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
         self._pad_press = None
         self.tables_win = None
         self.conn_win = None
+        self.trigger_win = None
+        self._midi_want_util = False
         self.midi = None            # MIDI.Connection when connected
         self.midi_info = {}
         self.midi_opts = {'follow_kit': True, 'live': True,
@@ -276,6 +278,8 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
         dm.add_command(label='Connected mode (MPS-10 over USB)...',
                        command=self.open_connected,
                        accelerator='%s+K' % acc)
+        dm.add_command(label='Pad trigger settings (soft hits, curves)...',
+                       command=self.open_trigger)
         dm.add_separator()
         dm.add_command(label='Send this kit and its INSTs now',
                        command=lambda: self.midi_push(force=True))
