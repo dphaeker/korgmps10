@@ -218,6 +218,8 @@ class FactoryMixin(object):
                 for num, cn, name in cat.listing('sample')]
 
     def factory_inst_choices(self):
+        if not self.factory.insts:      # caller falls back to the preset list
+            return []
         return [(num, 'P%04d  %s  [%s]' % (num, name, cn))
                 for num, cn, name in self.factory.listing('inst')]
 

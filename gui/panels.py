@@ -227,9 +227,10 @@ class LibraryPanel(tk.Frame):
         self.fsamples.title.configure(text='FACTORY SAMPLES  (%d)'
                                       % len(self.fsamples.items))
         if cat.is_empty():
-            msg = ('The names of the built-in sounds come from the MPS-10 '
-                   'itself. Connect it (Device > Connected mode), then read '
-                   'them once:')
+            msg = ('INSTs below are from Korg\'s printed preset list. The '
+                   'factory SAMPLE names are not printed anywhere: they come '
+                   'from the MPS-10 itself. Connect it (Device > Connected '
+                   'mode), then read them once:')
         else:
             msg = ('Click to hear it on the MPS-10. Drag an INST onto a pad, '
                    'a sample onto a pad or a LAYOUT block.')
@@ -604,7 +605,16 @@ class LibraryPanel(tk.Frame):
     def _details_finst(self, num):
         app = self.app
         cat = app.factory
-        d = cat.insts.get(num, {})
+        d = cat.insts.get(num)
+        if d is None:                       # from the printed preset list
+            row = next((x for x in cat.listing('inst') if x[0] == num), None)
+            return [('%s\n' % (row[2] if row else 'INST P%04d' % num), 'h'),
+                    ('Factory INST %d   category %s\n' % (
+                        num, row[1] if row else '?'), 'dim'),
+                    ('From Korg\'s printed preset list: the number is a guess '
+                     'until the names are read from the MPS-10 (Device '
+                     'menu).\n', 'dim'),
+                    ('\nDrag onto a pad to use it there.\n', 'dim')]
         out = [('%s\n' % d.get('name', 'INST P%04d' % num), 'h'),
                ('Factory INST P%04d   category %s\n' % (
                    num, cat.cat_name('inst', d.get('cat', 0))), 'dim')]

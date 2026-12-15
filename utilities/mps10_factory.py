@@ -161,7 +161,12 @@ class Catalog(object):
 
     def listing(self, kind, text=''):
         """[(number, category name, name)] sorted by category, then
-        number; *text* filters on either name."""
+        number; *text* filters on either name. Before the device has been
+        read, INSTs come from the printed preset list (preset_list_insts)."""
+        if kind == 'inst' and not self.insts:
+            t = text.strip().lower()
+            return [x for x in preset_list_insts()
+                    if not t or t in x[2].lower() or t in x[1].lower()]
         src = self.samples if kind == 'sample' else self.insts
         cat_order = {}
         cats = self.sample_cats if kind == 'sample' else self.inst_cats
@@ -177,6 +182,21 @@ class Catalog(object):
                         d['name']))
         out.sort()
         return [(num, cn, name) for _o, num, cn, name in out]
+
+
+def preset_list_insts():
+    """[(number, category, name)] from Korg's printed preset list
+    (MPS-10_Preset_List, via mps10_presets.py): names and categories are
+    Korg's, the numbers assume the printed order is the INST order (not yet
+    checked on a device). No sample names: the list has none."""
+    try:
+        import mps10_presets as P
+    except Exception:
+        return []
+    names = getattr(P, 'PRESET_INST_NAMES', [])
+    cats = getattr(P, 'PRESET_INST_CATEGORIES', [])
+    return [(n, cats[n] if n < len(cats) else '', nm)
+            for n, nm in enumerate(names) if n > 0]
 
 
 _shared = None

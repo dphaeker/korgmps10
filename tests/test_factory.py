@@ -226,6 +226,10 @@ if GuiCase is not None:
             self.connect()
             lib.set_tab(2)
             self.assertIn('Connect it', lib.fac_msg.cget('text'))
+            # before the read: INSTs from the printed preset list
+            self.assertEqual(lib.finsts.items[2][1], 'SD+Metal 1  '
+                             '[SD (Acoustic)]')
+            self.assertEqual(lib.fsamples.items, [])
             app.factory_read()
             self.assertTrue(self.pump(lambda: app._fac_reader is None))
             self.assertTrue(os.path.exists(self.cat.path))
