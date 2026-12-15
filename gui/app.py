@@ -20,6 +20,7 @@ except Exception:                                   # generated data is optional
 from .controllers.blocks import BlockMixin
 from .controllers.clipboard import ClipboardMixin
 from .controllers.dragdrop import DragDropMixin
+from .controllers.factory import FactoryMixin
 from .controllers.files import FileMixin
 from .controllers.history import HistoryMixin
 from .controllers.log import LogMixin, trace
@@ -43,7 +44,7 @@ from .widgets import (
     AutoScrollbar, FlatButton, Knob, PanelButton, _wheel_scroll)
 
 
-class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, ClipboardMixin, ToolsMixin, PadMixin, SoundMixin, MidiMixin, tk.Tk):
+class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, ClipboardMixin, ToolsMixin, PadMixin, SoundMixin, FactoryMixin, MidiMixin, tk.Tk):
     """The editor window. Its behaviour lives in the controller mixins
     (gui/controllers/); this class builds the window and the LCD and
     ties them together."""
@@ -75,6 +76,10 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
         self.conn_win = None
         self.trigger_win = None
         self._midi_want_util = False
+        self._fac_reader = None     # reading factory names from the device
+        self._aud_notes = None      # pad -> (MIDI ch, note) from the device
+        self._aud_snap = None       # device kit while a pad is borrowed
+        self._aud_req = None
         self.midi = None            # MIDI.Connection when connected
         self.midi_info = {}
         self.midi_opts = {'follow_kit': True, 'live': True,
@@ -280,6 +285,8 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
                        accelerator='%s+K' % acc)
         dm.add_command(label='Pad trigger settings (soft hits, curves)...',
                        command=self.open_trigger)
+        dm.add_command(label='Read factory sounds from the MPS-10...',
+                       command=self.factory_read)
         dm.add_separator()
         dm.add_command(label='Send this kit and its INSTs now',
                        command=lambda: self.midi_push(force=True))
@@ -676,6 +683,9 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
         for i in self.bank.valid_indices('instrument'):
             out.append((F.INST_USER_BASE + i, 'USER  %s'
                         % F.read_name(buf, 'instrument', i)))
+        fac = self.factory_inst_choices()
+        if fac:                         # names read from the device
+            return out + fac
         names = getattr(P, 'PRESET_INST_NAMES', []) if P else []
         mark = '' if getattr(P, 'PRESET_INST_NAMES_VERIFIED', False) else ' ?'
         for n, nm in enumerate(names):
@@ -690,7 +700,43 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
         for si in self.bank.valid_indices('sample'):
             out.append((F.SAMPLE_USER_BASE + si, '%04d  %s'
                         % (si, F.read_name(buf, 'sample', si))))
-        return out
+        return out + self.factory_sample_choices()
+
+    def preview_sample(self, sn):
+        """Hear sample number *sn* while choosing: a user sample plays its
+        WAV here, a factory sample plays on the connected MPS-10."""
+        if not sn or self.bank is None:
+            return
+        if sn <= F.SAMPLE_PRESET_END:
+            if self.midi_ready():
+                self.audition('fsample', sn)
+            return
+        if F.SAMPLE_USER_BASE <= sn <= F.SAMPLE_USER_END and \
+                self.prefs['audio_on'] and self.player.available:
+            path = self.bank.wav_path_for_sample(sn - F.SAMPLE_USER_BASE)
+            if path:
+                self.player.stop_pad('lib')
+                self.player.play(path, self.prefs['volume'] / 100.0,
+                                 pad='lib')
+                self._update_stop_led()
+                self._schedule_poll()
+
+    def preview_inst(self, num, pad=None):
+        """Hear an INST while choosing one for a pad."""
+        if self.bank is None or not num:
+            return
+        from mps10_bank import Bank as _B
+        if _B.inst_kind(num) == 'user':
+            import mps10_audio as _A
+            vs = _A.voices(self.bank, num, 100)
+            if vs and self.prefs['audio_on'] and self.player.available:
+                self.player.stop_pad('lib')
+                self.player.play(vs[0][0], self.prefs['volume'] / 100.0,
+                                 pad='lib')
+                self._update_stop_led()
+                self._schedule_poll()
+        elif self.midi_ready():
+            self.audition('finst', num, pad)
 
     def category_choices(self, bk):
         out = [(0x80 + ci, 'U%03d  %s' % (ci, self.bank.category_name(

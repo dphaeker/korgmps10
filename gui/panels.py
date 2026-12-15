@@ -26,10 +26,12 @@ class LibraryPanel(tk.Frame):
     """Left panel. BROWSE: kits, INSTs and samples each in their own list.
     Clicking one goes to it in the editor; whatever the editor shows is
     selected here. The current kit's INSTs and samples are listed first
-    (marked ●). Details show where an item is used. FILES: WAVs in a folder.
+    (marked ●). Details show where an item is used. FILES: WAVs in a folder
+    (click one to hear it). FACTORY: the MPS-10's built-in INSTs and samples
+    (names read from the device; click one to hear it on the device).
     Anything can be dragged onto a pad or a LAYOUT block."""
 
-    TABS = ('BROWSE', 'FILES')
+    TABS = ('BROWSE', 'FILES', 'FACTORY')
 
     def __init__(self, app):
         super().__init__(app.main, bg=PANEL_BG, width=LIB_W)
@@ -74,12 +76,27 @@ class LibraryPanel(tk.Frame):
                     led=False, font=(FONT, 9)).pack(side='right')
         self.filelist = _List(self.filebox, 'WAV FILES', 20)
         self.filelist.pack(fill='both', expand=True)
+        self.facbox = tk.Frame(self.stack, bg=PANEL_BG)
+        self.fac_msg = tk.Label(self.facbox, text='', bg=PANEL_BG,
+                                fg=LCD_DIM, font=F_LCD_S, justify='left',
+                                anchor='w', wraplength=LIB_W - 20)
+        self.fac_msg.pack(fill='x')
+        self.fac_btn = PanelButton(self.facbox, 'Read from MPS-10',
+                                   lambda: self.app.factory_read(), w=150,
+                                   h=22, led=False, font=(FONT, 9))
+        self.fac_btn.pack(anchor='w', pady=(2, 4))
+        self.finsts = _List(self.facbox, 'FACTORY INSTS', 8)
+        self.fsamples = _List(self.facbox, 'FACTORY SAMPLES', 10)
+        for l in (self.finsts, self.fsamples):
+            l.pack(fill='both', expand=True, pady=(2, 0))
         self.lists = {'kit': self.kits, 'inst': self.insts,
-                      'sample': self.samples, 'file': self.filelist}
+                      'sample': self.samples, 'file': self.filelist,
+                      'finst': self.finsts, 'fsample': self.fsamples}
         for l in self.lists.values():
-            l.keep_multi = l in (self.kits, self.samples, self.filelist)
+            l.keep_multi = l in (self.kits, self.samples, self.filelist,
+                                 self.fsamples)
         for kind, l in self.lists.items():
-            if kind in ('kit', 'sample', 'file'):    # Shift / Cmd-click: several
+            if kind in ('kit', 'sample', 'file', 'fsample'):  # several
                 l.lb.configure(selectmode='extended')
             l.lb.bind('<<ListboxSelect>>', lambda e, k=kind: self.picked(k))
             if kind == 'sample':
@@ -92,7 +109,10 @@ class LibraryPanel(tk.Frame):
             l.lb.bind('<ButtonPress-1>', self._press, add='+')
             l.lb.bind('<B1-Motion>', lambda e, k=kind: self._motion(e, k))
             l.lb.bind('<ButtonRelease-1>', self._release, add='+')
-            if kind != 'file':
+            if kind in ('finst', 'fsample'):
+                for seq in RIGHT_CLICK:
+                    l.lb.bind(seq, lambda e, k=kind: self._fmenu(e, k))
+            elif kind != 'file':
                 for seq in RIGHT_CLICK:
                     l.lb.bind(seq, lambda e, k=kind: self._menu(e, k))
         self.browse.pack(fill='both', expand=True)
@@ -112,7 +132,7 @@ class LibraryPanel(tk.Frame):
         self.details.tag_configure('warn', foreground=WARN)
         PanelButton(btns, 'Play', lambda: self.play(), w=70, h=24, led=False,
                     font=(FONT, 9, 'bold')).pack(side='left')
-        tk.Label(btns, text='click: go to it (samples play)\n'
+        tk.Label(btns, text='click: hear it / go to it\n'
                       'double click: open · drag: pad/block', justify='left',
                  bg=PANEL_BG, fg='#4a505c', font=(FONT, 8)).pack(side='left',
                                                                 padx=6)
@@ -121,10 +141,12 @@ class LibraryPanel(tk.Frame):
     # ---- content -------------------------------------------------------
     def set_tab(self, i):
         self.tab = i
-        self.browse.pack_forget()
-        self.filebox.pack_forget()
-        (self.filebox if i == 1 else self.browse).pack(fill='both',
-                                                       expand=True)
+        for f in (self.browse, self.filebox, self.facbox):
+            f.pack_forget()
+        (self.browse, self.filebox, self.facbox)[i].pack(fill='both',
+                                                         expand=True)
+        if i == 2:
+            self.fill()
 
     def usage(self):
         return self.app.usage()
@@ -181,6 +203,7 @@ class LibraryPanel(tk.Frame):
                 for si in ids]), hot_s)
         self.filelist.set_items(match([(p, os.path.relpath(p, self.files_dir))
                                        for p in self.files]))
+        self._fill_factory(q)
         n_i = len(self.insts.items)
         self.kits.title.configure(text='KITS  (%d)' % len(self.kits.items))
         self.insts.title.configure(text='INSTS  (%d%s)' % (
@@ -188,6 +211,31 @@ class LibraryPanel(tk.Frame):
         self.samples.title.configure(text='SAMPLES  (%d)'
                                      % len(self.samples.items))
         self.sync()
+
+    def _fill_factory(self, q):
+        cat = self.app.factory
+        hot = set()
+        if self.app.bank is not None and self.app.bank.is_loaded('kit'):
+            hot = {self.app.pad_inst_number(p) for p in range(15)}
+        self.finsts.set_items([(n, '%s  [%s]' % (name, cn))
+                               for n, cn, name in cat.listing('inst', q)],
+                              hot)
+        self.fsamples.set_items([(n, '%s  [%s]' % (name, cn))
+                                 for n, cn, name in cat.listing('sample', q)])
+        self.finsts.title.configure(text='FACTORY INSTS  (%d)'
+                                    % len(self.finsts.items))
+        self.fsamples.title.configure(text='FACTORY SAMPLES  (%d)'
+                                      % len(self.fsamples.items))
+        if cat.is_empty():
+            msg = ('The names of the built-in sounds come from the MPS-10 '
+                   'itself. Connect it (Device > Connected mode), then read '
+                   'them once:')
+        else:
+            msg = ('Click to hear it on the MPS-10. Drag an INST onto a pad, '
+                   'a sample onto a pad or a LAYOUT block.')
+            if cat.read_at:
+                msg += ' (read %s)' % cat.read_at
+        self.fac_msg.configure(text=msg)
 
     def refresh(self):
         self.fill()
@@ -269,8 +317,15 @@ class LibraryPanel(tk.Frame):
             app.mode = 'sample'
             app.page_idx['sample'] = 1
             app.render_lcd()
+        elif kind in ('finst', 'fsample'):
+            self.show_details(kind, raw)
+            if len(self.lists[kind].lb.curselection()) == 1:
+                app.audition(kind, raw)
         else:
             self.show_details(kind, raw)
+            if kind == 'file' and \
+                    len(self.lists[kind].lb.curselection()) == 1:
+                self.play('file')                 # hear the WAV
 
     # ---- right-click menu ---------------------------------------------
     def _menu(self, e, kind):
@@ -313,6 +368,49 @@ class LibraryPanel(tk.Frame):
                              'inst': 'Delete INST...',
                              'sample': 'Delete sample...'}[kind],
                       command=lambda: self.app.delete_item(kind, raw))
+        self._ctx = m
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+        return 'break'
+
+    def _fmenu(self, e, kind):
+        """Right-click on a factory INST or sample."""
+        lb = self.lists[kind].lb
+        i = lb.nearest(e.y)
+        if i < 0 or i >= lb.size():
+            return 'break'
+        if i not in lb.curselection():
+            lb.selection_clear(0, 'end')
+            lb.selection_set(i)
+        lb.activate(i)
+        app = self.app
+        raws = self.lists[kind].selected_all()
+        raw = self.lists[kind].items[i][0]
+        pad = PAD_LONG[app.pad_idx]
+        m = Menu(self, tearoff=0)
+        m.add_command(label='Play on the MPS-10',
+                      command=lambda: app.audition(kind, raw))
+        m.add_separator()
+        if kind == 'finst':
+            m.add_command(label='Put on %s' % pad,
+                          command=lambda: app.set_pad_factory_inst(
+                              app.pad_idx, raw))
+        else:
+            nums = list(raws)
+            ok = 'normal' if app.inst_idx is not None else 'disabled'
+            m.add_command(label='Put on the picked block%s' % (
+                's (in order)' if len(nums) > 1 else ''), state=ok,
+                command=lambda: app.set_blocks_samples(nums))
+            m.add_command(label='Add to the layer list as round robins',
+                          state=ok, command=lambda: app.add_samples(nums))
+            m.add_command(label='Add to the layer list as velocity layers',
+                          state=ok, command=lambda: app.add_samples(
+                              nums, as_layers=True))
+            m.add_command(label='New INST from %s on %s' % (
+                'it' if len(nums) == 1 else 'these', pad),
+                command=lambda: app.new_inst_from_factory(nums))
         self._ctx = m
         try:
             m.tk_popup(e.x_root, e.y_root)
@@ -503,6 +601,47 @@ class LibraryPanel(tk.Frame):
                         'dim' if num == 0 else None))
         return out
 
+    def _details_finst(self, num):
+        app = self.app
+        cat = app.factory
+        d = cat.insts.get(num, {})
+        out = [('%s\n' % d.get('name', 'INST P%04d' % num), 'h'),
+               ('Factory INST P%04d   category %s\n' % (
+                   num, cat.cat_name('inst', d.get('cat', 0))), 'dim')]
+        sams = [cat.sample_name(s) or ('#%d' % s) for s in d.get('samples',
+                                                                 ())]
+        if sams:
+            out.append(('Samples: %s\n' % ', '.join(sams[:8]) +
+                        (' ...' if len(sams) > 8 else ''), None))
+        pads = [PAD_NAMES[p] for p in range(15)
+                if app.bank is not None and app.bank.is_loaded('kit') and
+                app.pad_inst_number(p) == num]
+        if pads:
+            out.append(('In this kit on pad %s\n' % ', '.join(pads), None))
+        out.append(('\nDrag onto a pad to use it there.\n', 'dim'))
+        return out
+
+    def _details_fsample(self, sn):
+        cat = self.app.factory
+        d = cat.samples.get(sn, {})
+        out = [('%s\n' % d.get('name', 'sample P%04d' % sn), 'h'),
+               ('Factory sample P%04d   category %s\n' % (
+                   sn, cat.cat_name('sample', d.get('cat', 0))), 'dim')]
+        if d.get('frames'):
+            out.append(('%.2f s%s%s\n' % (
+                d['frames'] / 48000.0, '   loop' if d.get('loop') else '',
+                '   %.2f BPM' % d['bpm'] if d.get('bpm') else ''), None))
+        users = [cat.inst_name(n) for n in cat.sample_users(sn)]
+        if users:
+            out.append(('Used by factory INST%s: %s\n' % (
+                's' if len(users) > 1 else '', ', '.join(users[:6]) +
+                (' ...' if len(users) > 6 else '')), None))
+        out.append(('\nDrag onto a LAYOUT block (or several onto the layer '
+                    'list) to use it in your INST, or onto a pad for a new '
+                    'INST. It stays on the device: the bank only stores its '
+                    'number.\n', 'dim'))
+        return out
+
     def _details_file(self, path):
         self._wave(path)
         info = MI.wav_info(path)
@@ -527,6 +666,10 @@ class LibraryPanel(tk.Frame):
         if kind is None or app.bank is None:
             return
         raw = self.lists[kind].selected()
+        if kind in ('finst', 'fsample'):
+            if raw is not None:
+                app.audition(kind, raw)
+            return
         path = None
         if kind == 'sample' and raw is not None:
             path = app.bank.wav_path_for_sample(raw)
@@ -553,14 +696,16 @@ class LibraryPanel(tk.Frame):
             items = self.lists[kind].items
             if 0 <= n < len(items):
                 raw, lab = items[n]
-        sel = lb.curselection() if kind in ('sample', 'file') else ()
+        sel = lb.curselection() if kind in ('sample', 'file', 'fsample') \
+            else ()
         multi = raw is not None and n in sel and len(sel) > 1 and \
             not e.state & MULTI_MASK
         if multi:                       # drag the whole selection
             items = self.lists[kind].items
             raw = [items[i][0] for i in sel if i < len(items)]
-            lab = '%d %ss' % (len(raw), 'sample' if kind == 'sample'
-                              else 'WAV file')
+            lab = '%d %ss' % (len(raw), {'sample': 'sample',
+                                         'fsample': 'factory sample'}.get(
+                                             kind, 'WAV file'))
         self._drag = {'x': e.x_root, 'y': e.y_root, 'win': None,
                       'kind': kind, 'raw': raw, 'lab': lab, 'multi': multi,
                       'lb': lb, 'n': n}
