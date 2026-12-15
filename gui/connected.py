@@ -81,7 +81,8 @@ class ConnectedWindow(tk.Toplevel):
                            lambda: app.midi_push(force=True)),
                           ('Write INST to MPS-10...', app.midi_write_inst),
                           ('Write kit to MPS-10...', app.midi_write_kit),
-                          ("Get MPS-10's kit", app.midi_get_kit)):
+                          ("Get MPS-10's kit", app.midi_get_kit),
+                          ('Pad trigger...', app.open_trigger)):
             FlatButton(row, text, cmd, font=(FONT, 9, 'bold')).pack(
                 side='left', padx=(0, 6))
         tk.Label(self, text=(

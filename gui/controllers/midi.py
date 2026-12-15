@@ -11,6 +11,7 @@ import mps10_midi as MIDI
 from mps10_bank import Bank
 
 from ..connected import ConnectedWindow
+from ..trigger import TriggerWindow
 from ..theme import LCD_CURSOR, LCD_DIM, WARN
 from ..util import clamp
 
@@ -28,6 +29,31 @@ class MidiMixin(object):
             return w
         self.conn_win = ConnectedWindow(self)
         return self.conn_win
+
+    def open_trigger(self):
+        """Device > Pad trigger settings: reads them from the MPS-10 when
+        connected, else from the open bank's user_global.dat."""
+        w = getattr(self, 'trigger_win', None)
+        if w is not None and w.winfo_exists():
+            w.deiconify()
+            w.lift()
+            return w
+        w = self.trigger_win = TriggerWindow(self)
+        if self.midi_ready():
+            w.read_device()
+        elif self.bank is not None:
+            import mps10_trigger as T
+            import os
+            if os.path.exists(T.global_path(self.bank.path)):
+                w.open_bank_file()
+        return w
+
+    def _trigger_win(self):
+        w = getattr(self, 'trigger_win', None)
+        try:
+            return w if w is not None and w.winfo_exists() else None
+        except tk.TclError:
+            return None
 
     def midi_set_opt(self, key, value):
         self.midi_opts[key] = value
@@ -261,6 +287,16 @@ class MidiMixin(object):
                 self.set_kit(m['program'])
                 self.flash('MPS-10 switched to kit U%03d'
                            % (m['program'] + 1))
+        elif k == 'note':
+            w = self._trigger_win()
+            if w is not None:
+                w.on_note(m['note'], m['velocity'])
+        elif k == 'dump' and m['object'] == MIDI.O_UTILITY and \
+                getattr(self, '_midi_want_util', False):
+            self._midi_want_util = False
+            w = self._trigger_win() or self.open_trigger()
+            if w.load(m['data'], 'device'):
+                self.flash('Read the pad trigger settings from the MPS-10.')
         elif k == 'dump' and m['object'] == MIDI.O_CUR_KIT and \
                 self._midi_want_kit:
             self._midi_want_kit = False

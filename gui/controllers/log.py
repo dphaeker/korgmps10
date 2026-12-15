@@ -26,7 +26,7 @@ TRACED = (
     # sound
     'play_pad', 'play_sample', 'play_inst', 'play_block',
     # windows
-    'open_tables', 'open_connected', 'wav_edit',
+    'open_tables', 'open_connected', 'open_trigger', 'wav_edit',
     # MIDI
     'midi_connect', 'midi_disconnect', 'midi_get_kit', 'midi_write_inst',
     'midi_write_kit',

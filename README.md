@@ -29,6 +29,12 @@ directly on the `.dat` files of an "All User Data" export
   over USB, picking a kit in the editor switches the device's kit, and kit
   and INST edits play on the device as you make them. Needs
   `pip3 install mido python-rtmidi`.
+- **Pad trigger settings** (Device > Pad trigger settings): Sensitivity,
+  Threshold, Retrigger, XTalk Cancel and the per-pad velocity **Curve**
+  (Linear, Exp1, Exp2, Log1, Log2, Spline, Loud1, Loud2), which the MPS-10's
+  own screen does not show. Read and send them over USB, or save them into
+  a bank's `user_global.dat` for an All Data import. An A/B test puts two
+  curves on one pad and shows the velocities your soft hits really produce.
 - **Set to default**: right-click any parameter on the screen.
 - **Waveform editor** (Samples table > right-click): drag start and loop
   points, fade, normalize, crop, zoom. Every change can be undone.
@@ -218,6 +224,14 @@ list of problems), or compare two banks field by field:
 ```bash
 python3 utilities/mps10_report.py /path/to/bank [--full] > bank.txt
 python3 utilities/mps10_report.py diff /path/to/bankA /path/to/bankB
+```
+
+Show or change pad trigger settings in a bank (or a `.syx` Utility dump):
+
+```bash
+python3 utilities/mps10_trigger.py show /path/to/bank
+python3 utilities/mps10_trigger.py set  /path/to/bank 10 curve=Log2 sens=100 thr=0 xtalk=off
+python3 utilities/mps10_trigger.py set  /path/to/bank all xtalk=off
 ```
 
 Take or list backups by hand:
