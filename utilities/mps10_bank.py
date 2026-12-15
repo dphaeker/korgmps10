@@ -20,6 +20,11 @@ try:
 except Exception:                       # generated data is optional
     P = None
 
+try:
+    import mps10_factory as FAC         # names read from the device
+except Exception:
+    FAC = None
+
 
 # Folders the MPS-10 puts in every "All User Data" set, even when empty. A set
 # written without LOOPER/TRACK got "Import Error" on the device (the most
@@ -124,6 +129,10 @@ class Bank:
                         self.wav_for_sample(si) or
                         'sample #%d' % si)
             return '(empty #%d)' % si
+        if sn <= F.SAMPLE_PRESET_END:
+            name = FAC.shared().sample_name(sn) if FAC else None
+            if name:
+                return 'P%04d %s' % (sn, name)
         return 'preset #0x%04X' % sn
 
     def sample_number_for_wav(self, path):
@@ -263,6 +272,9 @@ class Bank:
             return 'Expansion #%d' % (num - F.INST_EXP_BASE)
         if num == 0:
             return '-- OFF --'
+        name = FAC.shared().inst_name(num) if FAC else None
+        if name:                        # read from the device: verified
+            return name
         names = getattr(P, 'PRESET_INST_NAMES', None) if P else None
         if names and num < len(names):
             ok = getattr(P, 'PRESET_INST_NAMES_VERIFIED', False)

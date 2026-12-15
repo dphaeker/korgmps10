@@ -105,9 +105,13 @@ class SoundMixin(object):
         if kind == 'off':
             return []
         if kind != 'user':
+            if self.play_pad_on_device(p, velocity):
+                self.flash('%s  vel %d  %s (played on the MPS-10)' % (
+                    PAD_LONG[p], velocity, self.bank.inst_label(num)))
+                return []
             self.flash('%s plays a %s INST: those sounds live inside the '
-                       'MPS-10, so the editor cannot play them.'
-                       % (PAD_LONG[p], kind))
+                       'MPS-10. Connect it (Device > Connected mode) to '
+                       'hear them from here.' % (PAD_LONG[p], kind))
             return []
         if not self.player.available:
             self.flash('No audio player found (afplay / paplay / aplay).')
@@ -118,6 +122,10 @@ class SoundMixin(object):
                       self.rr_counter if self.prefs['round_robin'] else None,
                       pad_level)
         if not vs:
+            if self.play_pad_on_device(p, velocity):   # factory samples
+                self.flash('%s  vel %d  (played on the MPS-10)'
+                           % (PAD_LONG[p], velocity))
+                return []
             self.flash('%s: no WAV to play at velocity %d.'
                        % (PAD_LONG[p], velocity))
             return []
@@ -145,6 +153,7 @@ class SoundMixin(object):
 
     def stop_all(self):
         self.player.stop_all()
+        self.device_sound_off()
         self._update_stop_led()
 
     def _update_stop_led(self):

@@ -120,7 +120,7 @@ class TestPanelGui(unittest.TestCase):
         pl.select(k)
         picked = {}
 
-        def fake_chooser(_app, _title, choices, _cur, on_pick):
+        def fake_chooser(_app, _title, choices, _cur, on_pick, **_kw):
             picked['choices'] = choices
             on_pick(F.INST_USER_BASE + 1)
         with mock.patch('gui.widgets.Chooser', side_effect=fake_chooser):

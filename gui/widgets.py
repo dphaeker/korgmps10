@@ -128,7 +128,7 @@ class Param:
     def __init__(self, label, kind='num', get=None, set=None, lo=0, hi=100,
                  step=1, big=10, fmt=None, parse=None, opts=None, size=24,
                  choices=None, action=None, rebuild=False, color=None,
-                 width=12, tip=None):
+                 width=12, tip=None, preview=None):
         self.label, self.kind = label, kind
         self.get, self._set = get, set
         self.lo, self.hi, self.step, self.big = lo, hi, step, big
@@ -142,6 +142,7 @@ class Param:
         self.color = color
         self.width = width
         self.tip = tip
+        self.preview = preview      # pick: preview(raw) while choosing
 
     @property
     def selectable(self):
@@ -353,9 +354,11 @@ class Chooser(tk.Toplevel):
     """LCD-style selection list (like INST SELECT / SAMPLE SELECT) with a
     filter box. Calls on_pick(raw) and closes."""
 
-    def __init__(self, app, title, choices, current, on_pick, multi=False):
+    def __init__(self, app, title, choices, current, on_pick, multi=False,
+                 on_preview=None):
         super().__init__(app)
         self.app, self.on_pick, self.multi = app, on_pick, multi
+        self.on_preview = on_preview
         self.choices = choices
         self.title(title)
         self.configure(bg=LCD_BG)
@@ -382,10 +385,14 @@ class Chooser(tk.Toplevel):
         sb = AutoScrollbar(body, self.lb, command=self.lb.yview)
         self.lb.configure(yscrollcommand=sb.set)
         self.lb.pack(side='left', fill='both', expand=True)
-        tk.Label(self, text=('Shift / Cmd-click to pick several, then Enter.'
-                             '    Esc = cancel') if multi else
-                 'Enter / double-click = select    Esc = cancel',
-                 bg=LCD_TAB, fg=LCD_DIM, font=F_LCD_S).pack(fill='x')
+        tip = ('Shift / Cmd-click to pick several, then Enter.'
+               '    Esc = cancel') if multi else \
+            'Enter / double-click = select    Esc = cancel'
+        if on_preview is not None:
+            tip = 'Click / arrow keys = listen.  ' + tip
+            self.lb.bind('<<ListboxSelect>>', lambda e: self._preview())
+        tk.Label(self, text=tip, bg=LCD_TAB, fg=LCD_DIM,
+                 font=F_LCD_S).pack(fill='x')
         self.lb.bind('<Double-Button-1>', lambda e: self.ok())
         for w in (self, ent, self.lb):
             w.bind('<Return>', lambda e: self.ok())
@@ -425,6 +432,17 @@ class Chooser(tk.Toplevel):
         self.lb.selection_clear(0, 'end')
         self.lb.selection_set(i)
         self.lb.see(i)
+        self._preview()
+
+    def _preview(self):
+        sel = self.lb.curselection()
+        if self.on_preview is None or len(sel) != 1 or \
+                sel[0] >= len(self.items):
+            return
+        try:
+            self.on_preview(self.items[sel[0]])
+        except Exception:
+            pass
 
     def ok(self):
         sel = self.lb.curselection()
@@ -660,7 +678,8 @@ class ParamList(tk.Frame):
                         lambda v, p=p: (p.set(v), self.app.after_param_change(p)))
         elif p.kind == 'pick':
             Chooser(self.app, p.label, p.choices(), p.get(),
-                    lambda v, p=p: (p.set(v), self.app.after_param_change(p)))
+                    lambda v, p=p: (p.set(v), self.app.after_param_change(p)),
+                    on_preview=p.preview)
         elif p.kind in ('num', 'name'):
             self._inline_edit(p)
 

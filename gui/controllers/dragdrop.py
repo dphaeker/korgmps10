@@ -20,7 +20,7 @@ class DragDropMixin(object):
         w = self.winfo_containing(x, y) if kind else None
         for grid, page in self._block_grids:
             try:
-                if w is grid and kind in ('sample', 'file'):
+                if w is grid and kind in ('sample', 'file', 'fsample'):
                     ev = type('E', (), {'x': x - grid.winfo_rootx(),
                                         'y': y - grid.winfo_rooty()})
                     rc = page._cell(ev)
@@ -40,7 +40,7 @@ class DragDropMixin(object):
         raws = list(raw) if isinstance(raw, (list, tuple)) else [raw]
         for grid, page in self._block_grids:
             try:
-                if w is grid and kind in ('sample', 'file'):
+                if w is grid and kind in ('sample', 'file', 'fsample'):
                     ev = type('E', (), {'x': x - grid.winfo_rootx(),
                                         'y': y - grid.winfo_rooty()})
                     rc = page._cell(ev)
@@ -50,12 +50,12 @@ class DragDropMixin(object):
                 continue
         for tv, page in self._layer_lists:
             try:
-                if w is tv and kind in ('sample', 'file'):
+                if w is tv and kind in ('sample', 'file', 'fsample'):
                     return self._drop_on_list(page, kind, raws)
             except tk.TclError:
                 continue
         raw = raws[0]
-        if w is self.unit and len(raws) > 1 and kind in ('sample', 'file'):
+        if w is self.unit and len(raws) > 1 and kind in ('sample', 'file', 'fsample'):
             cx = self.unit.canvasx(x - self.unit.winfo_rootx())
             cy = self.unit.canvasy(y - self.unit.winfo_rooty())
             for p, (x0, y0, x1, y1) in self.rects.items():
@@ -85,9 +85,14 @@ class DragDropMixin(object):
         if kind == 'kit':
             self.set_kit(raw)
             return None
+        if kind == 'finst':
+            return self.set_pad_factory_inst(p, raw)
         try:
             if kind == 'inst':
                 ii = raw
+            elif kind == 'fsample':
+                ii = self._inst_from_sample(
+                    self.factory.sample_name(raw) or 'P%04d' % raw, raw)
             else:
                 num = self._sample_number(kind, raw)
                 name = F.read_name(b.buf['sample'], 'sample',

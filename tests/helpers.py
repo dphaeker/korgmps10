@@ -6,6 +6,10 @@ real bank is only ever read (integration tests skip cleanly if it is absent).
 No test ever writes to the real bank.
 """
 import os
+import tempfile as _tf
+# tests never read or write your real factory_catalog.json
+os.environ.setdefault('MPS10_FACTORY_CATALOG', os.path.join(
+    _tf.gettempdir(), 'mps10_test_factory_catalog.json'))
 import sys
 import wave
 

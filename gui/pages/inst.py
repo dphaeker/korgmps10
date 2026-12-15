@@ -337,6 +337,7 @@ class BlockLayoutPage(InstBase):
               f('instrument', i, bb + 4, 'Level', 'u8', lo=0, hi=100),
               Param('SAMPLE', 'pick', get=sample.get, set=sample.set,
                     choices=app.sample_choices, rebuild=True, width=14,
+                    preview=app.preview_sample,
                     fmt=lambda v: app.bank.sample_label(v) or '---')]
         row = tk.Frame(body, bg=LCD_BG)
         row.pack(fill='both', expand=True)
@@ -705,6 +706,7 @@ class BlockEditPage(InstBase):
                     opts=[(b, 'ABCDEFGH'[b]) for b in range(8)], rebuild=True),
               Param('Sample', 'pick', get=sample.get, set=sample.set,
                     choices=app.sample_choices, rebuild=True, width=24,
+                    preview=app.preview_sample,
                     fmt=lambda v: '[%s]' % (app.bank.sample_label(v) or '---')),
               Param('WAV file', 'info', get=lambda: wav or '-'),
               f('instrument', i, bb + 4, 'Level', 'u8', lo=0, hi=100,

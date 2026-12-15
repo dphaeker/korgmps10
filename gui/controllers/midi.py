@@ -119,7 +119,9 @@ class MidiMixin(object):
         c, self.midi = self.midi, None
         if not quiet:
             self._midi_lost = None
-        for job in ('_midi_job', '_midi_poll_job', '_midi_ask_job'):
+        self._aud_notes = self._aud_snap = None
+        for job in ('_midi_job', '_midi_poll_job', '_midi_ask_job',
+                    '_aud_restore_job', '_aud_note_job'):
             self._cancel_job(job)
         if c is not None:
             try:
@@ -267,6 +269,8 @@ class MidiMixin(object):
         if m is None or c is None:
             return
         k = m['kind']
+        if self.factory_receive(m):
+            return
         L.log('MIDI in: %s', k)
         if k == 'identity':
             self.midi_info.update(m)
