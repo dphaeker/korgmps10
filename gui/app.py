@@ -79,14 +79,16 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
         self.midi_info = {}
         self.midi_opts = {'follow_kit': True, 'live': True,
                           'follow_device': True, 'channel': 10}
-        self.midi_opts.update(S.get('midi') or {})
+        saved = S.get('midi')
+        self.midi_opts.update(saved if isinstance(saved, dict) else {})
         self._midi_job = self._midi_poll_job = None
         self._midi_sent = {}        # what the device has now: kit / pads
         self._midi_want_kit = False
         self._midi_bank_lsb = None
         self._midi_lost = None
         self.value_clip = None
-        self.templates = dict(S.get('kit_templates') or {})
+        saved = S.get('kit_templates')
+        self.templates = dict(saved) if isinstance(saved, dict) else {}
         self.template_name = S.get('kit_template') or ''
         self.page = None
         self._flash_job = None
@@ -94,8 +96,11 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
         self.prefs = dict(A.DEFAULTS)
         for k in A.DEFAULTS:
             v = S.get(k)
-            if v is not None:
+            if type(v) is type(A.DEFAULTS[k]):  # skip hand-typed nonsense
                 self.prefs[k] = v
+        for k in ('show_library', 'show_inspector'):
+            if isinstance(S.get(k), bool):
+                self.prefs[k] = S.get(k)
         self.player = A.Player()
         self.rr_counter = {}
         self._poll_job = None
@@ -124,9 +129,8 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
         self._build_side_panels()
         self._bind_keys()
         path = bank_path or DEFAULT_BANK
-        if path and os.path.isdir(path):
-            self.load_bank(path)
-        else:
+        self._no_bank_at = '' if not path or os.path.isdir(path) else path
+        if not (path and os.path.isdir(path) and self.load_bank(path)):
             self.render_lcd()
             self.after(200, self._ask_for_bank)
         self.protocol('WM_DELETE_WINDOW', self._on_close)
@@ -881,6 +885,7 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
             foot.tag_bind(tag, '<Button-1>', lambda e, i=i: self.goto_page(i))
 
     def _on_close(self):
+        self.finish_typing()
         if self.bank and self.bank.dirty:
             if not messagebox.askyesno('Unsaved changes',
                                        'You have unsaved changes. Quit anyway?',
@@ -891,6 +896,8 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
         except Exception:
             pass
         self.midi_disconnect(quiet=True)
+        if self.bank:
+            self.bank.discard_new_wavs()     # imports that were not saved
         self.destroy()
 
 
@@ -903,5 +910,8 @@ def main():
         print('Log file:', L.start())
     except OSError as e:                    # read-only folder: run without
         print('No log file (%s)' % e)
-    app = App(path)
+    try:
+        app = App(path)
+    except tk.TclError as e:
+        sys.exit('The editor needs a screen to open its window on: %s' % e)
     app.mainloop()

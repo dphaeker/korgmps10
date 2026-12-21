@@ -67,7 +67,13 @@ class ToolsMixin(object):
             keep = os.path.join(trash, '%s_%d_%s' % (
                 time.strftime('%Y%m%d_%H%M%S'), self._wav_serial,
                 os.path.basename(path)))
-            shutil.copy2(path, keep)
+            try:
+                shutil.copy2(path, keep)
+            except OSError as e:            # disk full: leave the WAV alone
+                err = str(e)
+                if os.path.exists(keep):
+                    os.remove(keep)
+                continue
             try:
                 _n, rate = WT.frames_and_rate(path)
                 if how == 'normalize':
@@ -101,7 +107,10 @@ class ToolsMixin(object):
         if crop_saved:
             # the WAV's length and the record's End must stay in step on
             # disk, so a crop writes the sample file at once
-            self.bank.save_kind('sample')
+            try:
+                self.bank.save_kind('sample')
+            except OSError as e:
+                err = 'NOT SAVED, press WRITE: %s' % e
         if hasattr(self.bank, 'build_wav_map'):
             self.bank.build_wav_map()
         word = {'normalize': 'Normalize', 'fade_in': 'Fade in',

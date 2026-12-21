@@ -22,6 +22,16 @@ import mps10_backup as MB
 MAGIC_PREFIX = b'i'          # every checksummed .dat starts with 'i' + 3 letters
 
 
+def cut_short(path):
+    """Why a user_*.dat is not whole ('' if it is, or is another file)."""
+    name = os.path.basename(path).lower()
+    for kind in F.FILE_MAGIC:
+        if name == 'user_%s.dat' % kind:
+            with open(path, 'rb') as fh:
+                return F.file_problem(kind, fh.read())
+    return ''
+
+
 def find_dat_files(paths):
     out = []
     for p in paths:
@@ -70,8 +80,20 @@ def main(argv):
         print(__doc__)
         return 2
     mode, files = argv[0], find_dat_files(argv[1:])
-    bad = 0
+    bad = broken = 0
+    if not files:
+        print('No .dat files in %s' % ', '.join(argv[1:]))
+        return 2
     for f in files:
+        if not os.path.isfile(f):
+            print('  BAD    no such file: %s' % f)
+            broken += 1
+            continue
+        why = cut_short(f)
+        if why:                 # a new checksum would only hide the damage
+            print('  BAD    %s %s' % (f, why))
+            broken += 1
+            continue
         r = check_file(f)
         if r is None:
             print('  skip   %s (no checksum header)' % f)
@@ -91,7 +113,10 @@ def main(argv):
     if mode == 'check' and bad:
         print('\n%d file(s) have a wrong checksum. Run with "fix" to repair.'
               % bad)
-    return 1 if (bad and mode == 'check') else 0
+    if broken:
+        print('\n%d file(s) are missing or damaged; "fix" cannot repair '
+              'those. Copy them again or use a backup.' % broken)
+    return 1 if broken or (bad and mode == 'check') else 0
 
 
 if __name__ == '__main__':

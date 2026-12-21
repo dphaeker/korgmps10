@@ -5,6 +5,7 @@ Holds the five editable .dat files as bytearrays with dirty tracking, resolves
 samples to their WAV files, and saves with backups. Shared by the front-panel
 editor (mps10_gui.py), the import/report tools and the tests.
 """
+import filecmp
 import glob
 import os
 import shutil
@@ -33,6 +34,62 @@ def ensure_device_dirs(bank_dir):
         os.makedirs(os.path.join(bank_dir, d), exist_ok=True)
 
 
+class BankError(ValueError):
+    """The folder cannot be opened as a bank; the text says why."""
+
+
+def write_atomic(path, data):
+    """Write *data* to *path* so that a full or unplugged drive never leaves
+    a half-written file: the old one stays until the new one is complete."""
+    tmp = path + '.tmp'
+    try:
+        with open(tmp, 'wb') as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _is_bank(path):
+    return os.path.isfile(os.path.join(path, 'user_kit.dat'))
+
+
+def find_banks(path, depth=3):
+    """Bank folders for the folder a person picked: itself, the bank it is
+    inside of (SAMPLE, LOOPER...), or the banks below it (the flash drive,
+    MPS_10 or ALL_DATA2)."""
+    path = os.path.abspath(path)
+    if _is_bank(path):
+        return [path]
+    if os.path.basename(path).upper() in ('SAMPLE', 'LOOPER') and \
+            _is_bank(os.path.dirname(path)):
+        return [os.path.dirname(path)]
+    out = []
+
+    def visit(d, left):
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            return
+        for n in names:
+            p = os.path.join(d, n)
+            if n.startswith(('.', '_')) or not os.path.isdir(p):
+                continue
+            if _is_bank(p):
+                out.append(p)
+            elif left > 1 and n.upper() in ('MPS_10', 'ALL_DATA2',
+                                            'ALL_DATA'):
+                visit(p, left - 1)
+    visit(path, depth)
+    return out
+
+
 class Bank:
     """Holds a user bank in memory as bytearrays with dirty tracking."""
 
@@ -57,20 +114,43 @@ class Bank:
         self.orig = {}
         self.backup_path = None
         self.new_wavs = []          # WAVs copied in since the last save
+        self.backup_error = ''      # why there is no restore point
         self.load()
         self.build_wav_map()
         # Guarantee a restore point exists on disk BEFORE any edit.
         if backup_on_load:
             try:
                 self.backup_path = MB.create_backup(path, 'load')
-            except Exception:
+            except Exception as e:
                 self.backup_path = None
+                self.backup_error = str(e)
+
+    def holds(self, path):
+        """Is *path* this bank's own folder, or somewhere in it?"""
+        here = os.path.realpath(self.path)
+        return (os.path.realpath(path) + os.sep).startswith(here + os.sep)
+
+    def missing_files(self):
+        """The .dat files every device export has that are not there."""
+        return [self.FILES[k] for k in ('kit', 'instrument', 'sample')
+                if self.buf.get(k) is None]
 
     def load(self):
         for kind, fn in self.FILES.items():
             p = os.path.join(self.path, fn)
             if os.path.exists(p):
-                data = open(p, 'rb').read()
+                try:
+                    with open(p, 'rb') as fh:
+                        data = fh.read()
+                except OSError as e:
+                    raise BankError('Could not read %s: %s'
+                                    % (fn, e.strerror or e))
+                why = F.file_problem(kind, data)
+                if why:
+                    raise BankError(
+                        '%s %s.\n\nCopy the bank from the flash drive again, '
+                        'or restore the file from the bank\'s %s folder.'
+                        % (fn, why, S.backup_subdir()))
                 self.buf[kind] = bytearray(data)
                 self.orig[kind] = bytearray(data)
             else:
@@ -173,11 +253,18 @@ class Bank:
 
     def save_kind(self, kind):
         """Back up then write one buffer. Returns (backup_path, checksum_note)."""
+        if not os.path.isdir(self.path):    # don't recreate it half empty
+            raise OSError('The bank folder is gone: %s' % self.path)
         fn = self.FILES[kind]
         src = os.path.join(self.path, fn)
         stamp = time.strftime('%Y%m%d_%H%M%S')
         bpath = os.path.join(self.backup_dir(),
                              '%s.%s.bak' % (fn, stamp))
+        n = 1
+        while os.path.exists(bpath):         # two saves within a second
+            n += 1
+            bpath = os.path.join(self.backup_dir(),
+                                 '%s.%s_%d.bak' % (fn, stamp, n))
         if os.path.exists(src):
             shutil.copy2(src, bpath)
         else:
@@ -186,8 +273,9 @@ class Bank:
         F.device_fixups(kind, out)
         cs = F.recompute_checksum(out)
         note = 'checksum recomputed (0x%04X)' % cs
-        with open(src, 'wb') as fh:
-            fh.write(out)
+        write_atomic(src, out)
+        if kind == 'sample':
+            self.new_wavs = []       # their records are on disk now
         self.orig[kind] = bytearray(out)
         self.dirty.discard(kind)
         self._bad_cs.discard(kind)
@@ -202,10 +290,10 @@ class Bank:
 
     def save_all(self):
         """Write every edited file, plus any whose on-disk checksum is wrong."""
-        self.new_wavs = []           # saved: they now belong to the bank
         results = []
         for kind in sorted(self.dirty | set(self.bad_checksum_kinds())):
             results.append((kind,) + self.save_kind(kind))
+        self.new_wavs = []           # saved: they now belong to the bank
         return results
 
     def save_copy(self, dest_dir, with_files=True):
@@ -214,7 +302,7 @@ class Bank:
         With *with_files* the rest of the bank folder (SAMPLE/ WAVs,
         startup_param.dat, LOOPER/ ...) is copied too, so dest_dir is a
         complete bank the MPS-10 can load. Files already there with the same
-        size are skipped."""
+        content are skipped (a normalized WAV keeps its size)."""
         os.makedirs(dest_dir, exist_ok=True)
         written = []
         if with_files and os.path.abspath(dest_dir) != \
@@ -231,7 +319,7 @@ class Bank:
                     src = os.path.join(root, fn)
                     dst = os.path.join(dest_dir, rel, fn)
                     if os.path.exists(dst) and \
-                            os.path.getsize(dst) == os.path.getsize(src):
+                            filecmp.cmp(src, dst, shallow=False):
                         continue
                     os.makedirs(os.path.dirname(dst), exist_ok=True)
                     shutil.copyfile(src, dst)      # data only, no Mac xattrs
@@ -353,6 +441,18 @@ class Bank:
         """Absolute path of the WAV a user sample resolves to, or ''."""
         wav = self.wav_for_sample(si)
         return os.path.join(self.path, S.sample_subdir(), wav) if wav else ''
+
+    def samples_without_wav(self):
+        """User samples with no WAV: none of their length, none of their
+        number."""
+        buf = self.buf.get('sample')
+        if buf is None:
+            return []
+        names = {n.upper() for n in self.wav_files}
+        return [si for si in self.valid_indices('sample')
+                if '%04d.WAV' % si not in names and
+                F.get_field(buf, F.record_offset('sample', si) + 28, 'u32')
+                + 1 not in self.wav_by_frames]
 
     def discard_new_wavs(self):
         """Delete WAVs copied into SAMPLE/ since the last save (Revert)."""

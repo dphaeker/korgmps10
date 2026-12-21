@@ -2,6 +2,7 @@
 utilities/mps10_undo.py).
 """
 
+from mps10_undo import FileMove
 
 
 class HistoryMixin(object):
@@ -77,6 +78,8 @@ class HistoryMixin(object):
             self.flash('Nothing to %s.' % ('redo' if forward else 'undo'))
             return None
         self._usage = None
+        if step.saved and any(isinstance(m, FileMove) for m in step.moves):
+            self._samples_renumbered()       # a sample delete, or its undo
         self._restore_view(step.view)
         if self.library is not None:
             self.library.last = None

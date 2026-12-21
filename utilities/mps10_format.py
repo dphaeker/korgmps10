@@ -11,6 +11,7 @@ the header checksum field are preserved verbatim, so a partial/uncertain
 field interpretation can never corrupt the rest of the bank.
 """
 import struct
+import unicodedata
 
 # --- Number namespaces (MIDI Implementation note *8) ---
 SAMPLE_USER_BASE = 0x2400      # 0x2400-0x4B0F
@@ -307,6 +308,24 @@ RECORD_NUM_BASE = {"sample": SAMPLE_USER_BASE, "instrument": INST_USER_BASE,
                    "kit": KIT_USER_BASE, "category": 0}
 
 # --- Typed accessors over a bytearray ---
+_PUNCT = {0x2018: "'", 0x2019: "'", 0x201C: '"', 0x201D: '"', 0x2013: '-',
+          0x2014: '-', 0x2026: '...', 0x00A0: ' '}
+
+
+def device_text(s):
+    """*s* with only characters a record name can hold (one byte each).
+    Curly quotes and long dashes, which macOS types by itself, become plain
+    ones; other characters lose their accents or turn into '?'."""
+    out = []
+    for ch in s.translate(_PUNCT):
+        if ord(ch) > 0xFF:
+            base = unicodedata.normalize('NFKD', ch)
+            ch = ''.join(c for c in base if ord(c) < 0x80) or \
+                ('' if unicodedata.combining(ch) else '?')
+        out.append(ch)
+    return ''.join(out)
+
+
 def get_field(buf, off, kind, size=24):
     if kind == "name":
         return buf[off:off + size].split(b"\x00")[0].decode("latin1")
@@ -319,7 +338,7 @@ def get_field(buf, off, kind, size=24):
 
 def set_field(buf, off, kind, value, size=24):
     if kind == "name":
-        data = value.encode("latin1")[:size]
+        data = device_text(value).encode("latin1")[:size]
         buf[off:off + size] = data + b"\x00" * (size - len(data))
         return
     if kind == "u8":  buf[off] = value & 0xFF; return
@@ -393,6 +412,22 @@ def recompute_checksum(buf):
     cs = compute_checksum(buf)
     struct.pack_into('<H', buf, checksum_offset(), cs)
     return cs
+
+
+def file_problem(kind, data):
+    """Why *data* is not a whole user_<kind>.dat ('' when it is). A file cut
+    short by an interrupted copy would otherwise fail much later."""
+    if data[:4] != FILE_MAGIC[kind]:
+        return 'is not an MPS-10 file of this kind'
+    form = 'category' if kind.endswith('category') else kind
+    need = HEADER_SIZE + RECORD_COUNT[form] * RECORD_SIZE[form]
+    if len(data) < need:
+        return 'is cut short (%d of %d bytes)' % (len(data), need)
+    return ''
+
+
+FILE_MAGIC = {'sample': b'iSMP', 'instrument': b'iIST', 'kit': b'iUKT',
+              'instcategory': b'iICT', 'samplecategory': b'iSCT'}
 
 
 # --- New-record creation helpers ---

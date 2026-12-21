@@ -566,9 +566,12 @@ exact bytes that field owns; reserved regions are **preserved verbatim**. A wron
 of the bank.
 
 - **On load** a full `.dat` snapshot is taken (`_mps10_backups/<ts>_load/`).
-- **Save** writes in place after a per-file `.bak`.
+- **Save** replaces each file after a per-file `.bak`. If the drive is full or
+  unplugged, the old file and your edits are both kept.
 - **Save Copy…** writes the edited `.dat` files to a folder you choose — use
-  this to test an import on the device *before* overwriting the bank.
+  this to test an import on the device *before* overwriting the bank. If
+  the folder already holds other files, the copy goes into a new
+  `<bank> copy` folder in it; if it holds a bank, you are asked first.
 - **Revert** reloads from disk, discarding unsaved changes.
 - **Save** and **Save Copy…** recompute the `0x10` checksum
   (`mps10_format.recompute_checksum`), so the device accepts the files. If a

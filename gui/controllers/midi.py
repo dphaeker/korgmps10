@@ -319,12 +319,23 @@ class MidiMixin(object):
             self.flash('Connect to the MPS-10 first (Device > Connected '
                        'mode).')
             return False
-        return self.bank is not None
+        return self.need_bank()
+
+    def _midi_try(self, fn, *args):
+        """Send something; False (and a message) when the cable was pulled
+        or the port died."""
+        try:
+            fn(*args)
+            return True
+        except Exception as e:              # rtmidi has its own errors
+            self.flash('Could not reach the MPS-10: %s. Check the USB cable '
+                       'and connect again.' % e, 10000)
+            return False
 
     def midi_get_kit(self):
-        if self._need_midi():
-            self._midi_want_kit = True
-            self.midi.request_current_kit()
+        if self._need_midi() and self.need_bank('kit'):
+            self._midi_want_kit = self._midi_try(
+                self.midi.request_current_kit)
 
     def midi_write_inst(self, ask=True):
         if not self._need_midi():
@@ -339,7 +350,9 @@ class MidiMixin(object):
                 'Its samples must already be on the device (samples cannot '
                 'go over MIDI).' % (ii, name, ii), parent=self):
             return False
-        self.midi.write_inst(ii, self._inst_record(ii))
+        if not self._midi_try(self.midi.write_inst, ii,
+                              self._inst_record(ii)):
+            return False
         self.flash('Wrote INST U%04d to the MPS-10.' % ii)
         return True
 
@@ -354,6 +367,7 @@ class MidiMixin(object):
                 'The INSTs it uses are not written: use "Write this INST" '
                 'for those.' % (k + 1, name, k + 1), parent=self):
             return False
-        self.midi.write_kit(k, self._kit_record(k))
+        if not self._midi_try(self.midi.write_kit, k, self._kit_record(k)):
+            return False
         self.flash('Wrote kit U%03d to the MPS-10.' % (k + 1))
         return True

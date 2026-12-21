@@ -135,6 +135,14 @@ class ClipboardMixin(object):
         if not self.paste_label():
             return self.flash("Can't paste %s here." % c['label'])
         k = c['kind']
+        if k == 'kits':                 # kits paste wherever you clicked last
+            return self.paste_kits(c, self._paste_kit_target())
+        if k == 'kit':
+            k_to = self.kit_idx
+            if area == 'lib:kit' and self.library:
+                sel = self.library.lists['kit'].selected()
+                k_to = self.kit_idx if sel is None else sel
+            return self.paste_kit(c, k_to)
         if area == 'pad':
             if k == 'pads':
                 return self.paste_pads(c)
@@ -159,14 +167,6 @@ class ClipboardMixin(object):
                                       for l in layers])
         if area == 'lib:inst':
             return self.duplicate_inst(c)
-        if k == 'kits':
-            return self.paste_kits(c, self._paste_kit_target())
-        if k == 'kit':
-            k_to = self.kit_idx
-            if area == 'lib:kit' and self.library:
-                sel = self.library.lists['kit'].selected()
-                k_to = self.kit_idx if sel is None else sel
-            return self.paste_kit(c, k_to)
 
     def paste_pads(self, c):
         buf = self.bank.buf['kit']

@@ -39,6 +39,18 @@ for _p in (_HERE, os.path.join(_HERE, 'utilities')):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+if __name__ == '__main__':
+    try:
+        import tkinter             # noqa: F401
+    except ImportError:
+        sys.exit('This Python has no Tkinter, which draws the editor\'s '
+                 'window.\n'
+                 'Mac: install Python from python.org, or "brew install '
+                 'python-tk".\n'
+                 'Linux: "sudo apt install python3-tk".\n'
+                 'Windows: run the Python installer again and tick "tcl/tk '
+                 'and IDLE".')
+
 from gui.theme import *            # noqa: E402,F401,F403
 from gui.util import *             # noqa: E402,F401,F403
 from gui.widgets import *          # noqa: E402,F401,F403

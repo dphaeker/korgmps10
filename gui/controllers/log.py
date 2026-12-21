@@ -91,3 +91,9 @@ class LogMixin(object):
         import traceback
         L.log('%s', ''.join(traceback.format_exception(exc, val, tb)))
         super().report_callback_exception(exc, val, tb)
+        try:                    # there may be no terminal to see it in
+            self.flash('Something went wrong and the last action may not '
+                       'have finished: %s (%s). Details are in the output '
+                       'folder.' % (val, exc.__name__), 15000)
+        except Exception:
+            pass

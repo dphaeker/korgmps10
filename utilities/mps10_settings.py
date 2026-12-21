@@ -32,22 +32,31 @@ DEFAULTS = {
 }
 
 _cache = None
+problem = ''        # why settings.json was ignored, shown by the editor
 
 
 def load(force=False):
     """settings.json merged over DEFAULTS. Cached after the first call."""
-    global _cache
+    global _cache, problem
     if _cache is not None and not force:
         return _cache
     merged = dict(DEFAULTS)
+    problem = ''
     if os.path.exists(SETTINGS_PATH):
         try:
             with open(SETTINGS_PATH, 'r', encoding='utf-8') as fh:
                 data = json.load(fh)
             if isinstance(data, dict):
                 merged.update({k: v for k, v in data.items() if v is not None})
-        except (OSError, ValueError):
-            pass
+            else:
+                problem = 'settings.json is not a {...} list of settings'
+        except (OSError, ValueError) as e:
+            problem = ('settings.json could not be read (%s). In a Windows '
+                       'path, write \\\\ or / instead of \\' % e)
+    for k, v in DEFAULTS.items():
+        if not isinstance(merged[k], str) or (v and not merged[k].strip()):
+            problem = 'settings.json: "%s" must be text' % k
+            merged[k] = v
     _cache = merged
     return _cache
 
@@ -59,13 +68,13 @@ def get(key, default=None):
 
 def korgmps10_dir():
     """Root KorgMPS10 folder (the iCloud export location). '' if unset."""
-    return get('korgmps10_dir') or ''
+    return os.path.expanduser(get('korgmps10_dir') or '')
 
 
 def default_bank():
     """Default bank dir: explicit 'default_bank', else
     <korgmps10_dir>/MPS_10/ALL_DATA2/User02. '' when korgmps10_dir is unset."""
-    bank = get('default_bank')
+    bank = os.path.expanduser(get('default_bank') or '')
     if bank:
         return bank
     root = korgmps10_dir()
@@ -93,9 +102,14 @@ def save(updates):
         try:
             with open(SETTINGS_PATH, 'r', encoding='utf-8') as fh:
                 data = json.load(fh)
-            if not isinstance(data, dict):
-                data = {}
         except (OSError, ValueError):
+            data = None
+        if not isinstance(data, dict):
+            # keep the file with the typo: it holds the person's folders
+            try:
+                os.replace(SETTINGS_PATH, SETTINGS_PATH + '.bad')
+            except OSError:
+                return False
             data = {}
     data.update(updates)
     load().update(updates)

@@ -8,6 +8,7 @@ import wave
 from tkinter import simpledialog
 
 import mps10_format as F
+import mps10_import as MI
 
 from .theme import (
     FONT, F_LCD_S, LCD_BG, LCD_CURSOR, LCD_CYAN, LCD_DIM, LCD_FG, MAGENTA,
@@ -76,7 +77,8 @@ class WaveEditor(tk.Toplevel):
             b.buf['sample'], 'sample', self.si)))
         self.samples = []
         self.n = 1
-        if self.path and os.path.exists(self.path):
+        if self.path and os.path.exists(self.path) and \
+                not MI.wav_problem(self.path):
             w = wave.open(self.path)
             n, ch, sw = w.getnframes(), w.getnchannels(), w.getsampwidth()
             data = w.readframes(n)

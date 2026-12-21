@@ -689,8 +689,12 @@ class ParamList(tk.Frame):
                     else:
                         raw = p.parse(s) if p.parse else int(float(s))
                         p.set(clamp(raw, p.lo, p.hi))
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, OverflowError):
                     self.app.bell()
+                    self.app.after_idle(
+                        self.app.flash, '%s: "%s" is not a value it can '
+                        'have, so it was left as it was.' % (p.label, s),
+                        6000)
             ent.destroy()
             val.pack(side='left', padx=(2, 0))
             self.app.focus_set()

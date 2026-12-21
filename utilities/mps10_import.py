@@ -100,6 +100,29 @@ def wav_info(path):
         return None
 
 
+def wav_problem(path):
+    """Why a WAV cannot be imported, in plain words ('' when it can)."""
+    name = os.path.basename(path)
+    try:
+        w = wave.open(path)
+        n = w.getnframes()
+        w.close()
+    except OSError as e:
+        return '%s could not be opened: %s' % (name, e.strerror or e)
+    except Exception as e:
+        t = str(e)
+        if 'unknown format: 3' in t:
+            why = ('is a 32-bit float WAV, which the MPS-10 cannot play. '
+                   'Export it as 24-bit PCM')
+        elif 'unknown format' in t:
+            why = ('is a kind of WAV the editor cannot read (%s). Export it '
+                   'as plain 24-bit PCM' % t)
+        else:
+            why = 'is not a readable WAV file'
+        return '%s %s.' % (name, why)
+    return '' if n else '%s has no sound in it.' % name
+
+
 # ------------------------------------------------------------ grouping -----
 def _stem(path):
     return os.path.splitext(os.path.basename(path))[0]
@@ -419,6 +442,9 @@ def add_sample(bank, src, category=0x80, cache=None, report=None):
     already there). Returns the sample NUMBER (0x2400 + index)."""
     if cache is not None and src in cache:
         return cache[src]
+    why = wav_problem(src)
+    if why:
+        raise ValueError(why)
     info = wav_info(src)
     if info is None:
         raise ValueError('Not a readable WAV: %s' % src)
@@ -432,7 +458,12 @@ def add_sample(bank, src, category=0x80, cache=None, report=None):
         sdir = os.path.join(bank.path, S.sample_subdir())
         os.makedirs(sdir, exist_ok=True)
         dest = os.path.join(sdir, '%04d.WAV' % si)
-        shutil.copyfile(src, dest)
+        try:
+            shutil.copyfile(src, dest)
+        except OSError:
+            if os.path.exists(dest):         # half a WAV, on a full disk
+                os.remove(dest)
+            raise
         bank.new_wavs.append(dest)
         if hasattr(bank, 'register_wav'):
             bank.register_wav(dest)
@@ -474,11 +505,20 @@ def _write_osc(buf, o, osc_base, layers, bottoms, numbers):
             buf[b + 21 + 8 * li] = 0
 
 
+class BadWav(ValueError):
+    """An INST's WAVs cannot be used; others in a batch still can."""
+
+
 def apply_plan(bank, plan, inst_category=0x80, sample_category=0x80,
                cache=None, report=None):
     """Import the plan's WAVs and create its INST. Returns the INST index."""
     if not bank.is_loaded('instrument') or not bank.is_loaded('sample'):
         raise ValueError('The bank has no instrument or sample file.')
+    bad = [w for w in map(wav_problem, plan.used) if w]
+    if bad:                         # before anything is copied
+        raise BadWav('\n'.join(bad[:5]))
+    if F.find_free_slot(bank.buf['instrument'], 'instrument') is None:
+        raise ValueError('No free INST slots left.')
     numbers = {}
     for p in plan.used:
         numbers[p] = add_sample(bank, p, sample_category, cache, report)

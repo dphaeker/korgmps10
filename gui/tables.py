@@ -175,7 +175,10 @@ class DataTable(tk.Frame):
         v = simpledialog.askstring(spec.label(key), 'New value:',
                                    parent=self)
         if v is not None:
-            self.apply_text(key, ids, v)
+            try:
+                self.apply_text(key, ids, v)
+            except ValueError as err:
+                self.app.flash(str(err))
 
     def apply_text(self, key, ids, txt):
         self.apply(key, ids, self.spec.parse(key, txt))

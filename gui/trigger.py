@@ -304,8 +304,9 @@ class TriggerWindow(tk.Toplevel):
             app.flash('Connect to the MPS-10 first (Device > Connected '
                       'mode).')
             return False
-        app._midi_want_util = True
-        app.midi.request_utility()
+        app._midi_want_util = app._midi_try(app.midi.request_utility)
+        if not app._midi_want_util:
+            return False
         self.status.configure(text='Asking the MPS-10...', fg=LCD_DIM)
         return True
 
@@ -323,7 +324,8 @@ class TriggerWindow(tk.Toplevel):
         if not app.midi_ready():
             app.flash('Not connected to the MPS-10.')
             return False
-        app.midi.send_utility(bytes(self.rec))
+        if not app._midi_try(app.midi.send_utility, bytes(self.rec)):
+            return False
         self.unsaved = False
         L.log('Pad trigger: sent to the MPS-10')
         self.refresh()

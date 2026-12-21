@@ -61,7 +61,8 @@ class Field(object):
                 return low[0][0]
         try:
             num = float(text.lstrip('+'))
-        except ValueError:
+            int(num)                    # not "inf" or "nan"
+        except (ValueError, OverflowError):
             raise ValueError('%s: not a value: %r' % (self.label, text))
         return int(round(num * self.scale)) if self.scale else int(num)
 
