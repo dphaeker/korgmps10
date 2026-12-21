@@ -34,15 +34,29 @@ class ClipboardMixin(object):
         o = F.record_offset('kit', k)
         return o, o + F.RECORD_SIZE['kit']
 
+    def clip_area(self):
+        """Where Copy / Paste act: the part you clicked last. Blocks only
+        count while they are on the screen or in the inspector; else it is
+        the pad."""
+        area = self.focus_area
+        if area == 'blocks' and (self.inst_idx is None or not (
+                self.v_insp.get() or isinstance(
+                    self.page, (BlockLayoutPage, LayerListPage)))):
+            return 'pad'
+        return area
+
+    def set_clip(self, clip):
+        self.clip = clip
+        self.update_menus()
+
     def copy(self):
         """Copy what is picked where you last clicked: pads, blocks, or a
         kit / INST / sample in the library."""
-        if self.bank is None or not self.bank.is_loaded('kit'):
+        if not self.need_bank('kit'):
             return
-        area = self.focus_area
+        area = self.clip_area()
         clip = None
-        if area == 'blocks' and self.inst_idx is not None and \
-                isinstance(self.page, (BlockLayoutPage, LayerListPage)):
+        if area == 'blocks':
             cells = self.target_cells()
             if cells:
                 buf = self.bank.buf['instrument']
@@ -90,15 +104,17 @@ class ClipboardMixin(object):
                 (p, bytes(buf[o + 16 * p:o + 16 * p + 16])) for p in pads],
                 'label': PAD_LONG[pads[0]] if len(pads) == 1 else
                 '%d pads' % len(pads)}
-        if clip:
-            self.clip = clip
+        if not clip:
+            self.flash('Nothing picked to copy.')
+        else:
+            self.set_clip(clip)
             self.pad_clip = clip['pads'][0][1] if clip['kind'] == 'pads' \
                 else self.pad_clip
             self.flash('Copied %s' % clip['label'])
 
     def paste_label(self):
         """Menu text for Paste here, or None when nothing fits."""
-        c, area = self.clip, self.focus_area
+        c, area = self.clip, self.clip_area()
         if not c:
             return None
         k = c['kind']
@@ -129,8 +145,10 @@ class ClipboardMixin(object):
         return None
 
     def paste(self):
-        c, area = self.clip, self.focus_area
-        if self.bank is None or not c:
+        if not self.need_bank('kit'):
+            return None
+        c, area = self.clip, self.clip_area()
+        if not c:
             return self.flash('Nothing copied yet.')
         if not self.paste_label():
             return self.flash("Can't paste %s here." % c['label'])
@@ -201,7 +219,7 @@ class ClipboardMixin(object):
         """Pick kits to move: Paste then puts them at the new place and
         resets the old slots to Init Kit."""
         self.focus_area = 'lib:kit'
-        self.clip = self._kits_clip(ks, move=True)
+        self.set_clip(self._kits_clip(ks, move=True))
         self.flash('Cut %s: pick where they go, then Paste.'
                    % self.clip['label'])
 
@@ -228,7 +246,7 @@ class ClipboardMixin(object):
             for src, _data in items:
                 if src not in dest:
                     MD.delete_kit(self.bank, src)
-            self.clip = None
+            self.set_clip(None)
         self.bank.mark_dirty('kit')
         self.kit_idx = start
         if self.library is not None:

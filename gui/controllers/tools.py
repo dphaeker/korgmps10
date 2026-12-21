@@ -25,7 +25,7 @@ class ToolsMixin(object):
 
     # ---- tables, sounds, WAV edits, templates, levels ----------------------
     def open_tables(self, tab=0):
-        if self.bank is None:
+        if not self.need_bank():
             return None
         w = self.tables_win
         if w is not None and w.winfo_exists():
@@ -127,7 +127,7 @@ class ToolsMixin(object):
         """Raise the quiet drums (hi-hats, rides...) of kits *ks* (default:
         the current kit) by changing their WAVs, one gain per INST, and
         make INSTs whose soft hits are silent play from velocity 1."""
-        if self.bank is None or not self.bank.is_loaded('instrument'):
+        if not self.need_bank('kit', 'instrument'):
             return None
         ks = [self.kit_idx] if ks is None else list(ks)
         insts = []

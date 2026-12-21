@@ -524,7 +524,8 @@ class LibraryPanel(tk.Frame):
         app = self.app
         if kind is None:
             kind = self.last[0] if self.last else None
-        if kind is None or app.bank is None:
+        kind = kind or 'kit'                # nothing clicked yet
+        if kind != 'file' and not app.need_bank():
             return
         raw = self.lists[kind].selected()
         path = None
@@ -535,12 +536,10 @@ class LibraryPanel(tk.Frame):
         elif kind == 'inst' and raw is not None:
             vs = A.voices(app.bank, F.INST_USER_BASE + raw, 100)
             path = vs[0][0] if vs else None
-        if not app.player.available:
-            app.flash('No audio player found.')
-        elif path:
-            app.player.play(path, app.prefs['volume'] / 100.0, pad='lib')
-            app._update_stop_led()
-            app._schedule_poll()
+        if raw is None or kind == 'kit':
+            return app.flash('Pick a sample, INST or WAV file in the list '
+                             'to play it. Click a pad to hear the kit.')
+        app._play_path(path)
 
     # ---- drag and drop -------------------------------------------------
     def _press(self, e):

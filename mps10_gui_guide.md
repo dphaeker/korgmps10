@@ -368,6 +368,10 @@ played because their sounds live inside the MPS-10.
   the volume. These are remembered in `settings.json`.
 - **File** menu: open, write (Ctrl/Cmd-S), save copy, revert, backup and the
   imports.
+- Menu items and buttons that cannot do anything right now are grey: most of
+  File and Edit until a bank is open, Revert with nothing changed, Paste with
+  nothing copied, and the Device items until the MPS-10 is connected. Anything
+  else that cannot work says why in the status bar at the bottom.
 
 ### Side panels: library and inspector
 

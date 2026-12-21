@@ -114,6 +114,7 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
         self._next_label = None
         self._build_menu()
         self._build_toolbar()
+        self._update_undo_ui()
         # status bar first, so it keeps its place when the window shrinks
         tk.Label(self, textvariable=self.status_var, anchor='w', bg='#0c0c0d',
                  fg='#b8b8be', font=(FONT, 10), padx=8).pack(fill='x',
@@ -171,7 +172,9 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
         mod = 'Command' if sys.platform == 'darwin' else 'Control'
         acc = 'Cmd' if sys.platform == 'darwin' else 'Ctrl'
         mb = Menu(self)
-        fm = Menu(mb, tearoff=0)
+        # items that only work in some situations: (menu, label, test)
+        self._gated = []
+        fm = Menu(mb, tearoff=0, postcommand=self.update_menus)
         fm.add_command(label='Open bank...', command=self.browse,
                        accelerator='%s+O' % acc)
         fm.add_command(label='Write (save to bank)', command=self.save,
@@ -196,7 +199,13 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
         fm.add_command(label='Quit', command=self._on_close,
                        accelerator='%s+Q' % acc)
         mb.add_cascade(label='File', menu=fm)
-        em = Menu(mb, tearoff=0)
+        has_bank = lambda: self.bank is not None
+        for lab in ('Write*', 'Save to USB*', 'Save copy*', 'Backup*',
+                    'Import WAV...', 'New INST*', 'Import WAV folder*',
+                    'Import Logic*', 'Import drum preset*'):
+            self._gated.append((fm, lab, has_bank))
+        self._gated.append((fm, 'Revert*', self._can_revert))
+        em = Menu(mb, tearoff=0, postcommand=self.update_menus)
         em.add_command(label='Undo', command=self.undo,
                        accelerator='%s+Z' % acc)
         em.add_command(label='Redo', command=self.redo,
@@ -211,6 +220,13 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
                        'hi-hats...)', command=lambda: self.balance_kits())
         mb.add_cascade(label='Edit', menu=em)
         self.edit_menu = em
+        self._gated += [
+            (em, 'Copy', has_bank),
+            (em, 'Paste', lambda: self.bank is not None and
+             self.clip is not None),
+            (em, 'Balance*', lambda: self.bank is not None and
+             self.bank.is_loaded('kit') and
+             self.bank.is_loaded('instrument'))]
 
         sm = Menu(mb, tearoff=0)
         self.v_audio = tk.BooleanVar(value=bool(self.prefs['audio_on']))
@@ -258,7 +274,7 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
         self._fill_template_menu()
         sm.add_cascade(label='Kit template for imports', menu=tm)
         mb.add_cascade(label='Settings', menu=sm)
-        vw = Menu(mb, tearoff=0)
+        vw = Menu(mb, tearoff=0, postcommand=self.update_menus)
         self.v_lib = tk.BooleanVar(value=True)
         self.v_insp = tk.BooleanVar(value=True)
         vw.add_checkbutton(label='Library panel (samples, INSTs, kits, files)',
@@ -269,6 +285,7 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
                            command=lambda: self.toggle_panel('inspector'))
         vw.add_command(label='Tables: kits, INSTs, samples, pads...',
                        command=self.open_tables, accelerator='%s+T' % acc)
+        self._gated.append((vw, 'Tables*', has_bank))
         vw.add_separator()
         self.v_layout = tk.StringVar(value=self.layout)
         vw.add_radiobutton(label='Layout: MPS-10 panel', value='panel',
@@ -278,7 +295,7 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
                            value='compact', variable=self.v_layout,
                            command=lambda: self.set_layout('compact'))
         mb.add_cascade(label='View', menu=vw)
-        dm = Menu(mb, tearoff=0)
+        dm = Menu(mb, tearoff=0, postcommand=self.update_menus)
         dm.add_command(label='Connected mode (MPS-10 over USB)...',
                        command=self.open_connected,
                        accelerator='%s+K' % acc)
@@ -286,7 +303,7 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
                        command=self.open_trigger)
         dm.add_separator()
         dm.add_command(label='Send this kit and its INSTs now',
-                       command=lambda: self.midi_push(force=True))
+                       command=self.midi_send_now)
         dm.add_command(label="Write this INST to the MPS-10's memory...",
                        command=self.midi_write_inst)
         dm.add_command(label="Write this kit to the MPS-10's memory...",
@@ -295,6 +312,12 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
                        command=self.midi_get_kit)
         dm.add_separator()
         dm.add_command(label='Disconnect', command=self.midi_disconnect)
+        self._gated += [
+            (dm, 'Send this kit*', lambda: self.midi_can('kit')),
+            (dm, 'Write this INST*', lambda: self.midi_can('inst')),
+            (dm, 'Write this kit*', lambda: self.midi_can('kit')),
+            (dm, 'Get the*', lambda: self.midi_can('kit')),
+            (dm, 'Disconnect', lambda: bool(self.midi or self._midi_lost))]
         mb.add_cascade(label='Device', menu=dm)
         self.config(menu=mb)
         self.menubar = mb
@@ -311,6 +334,30 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
             self.bind('<%s-Z>' % mod, lambda e: self.redo())
             self.bind('<%s-Shift-z>' % mod, lambda e: self.redo())
         self.bind('<Control-y>', lambda e: self.redo())
+
+    def _can_revert(self):
+        if self.bank is None:
+            return False
+        # a value still being typed counts as an edit
+        return bool(self.bank.dirty) or isinstance(self.focus_get(), tk.Entry)
+
+    def update_menus(self):
+        """Grey out the menu bar items that cannot do anything now. Runs
+        when a menu opens and whenever the bank, clipboard or connection
+        changes (so that a shortcut never meets a stale grey item)."""
+        for menu, lab, test in getattr(self, '_gated', ()):
+            try:
+                menu.entryconfigure(lab, state='normal' if test() else
+                                    'disabled')
+            except (tk.TclError, KeyError, AttributeError):
+                pass
+        w = getattr(self, 'conn_win', None)
+        if w is not None:
+            try:
+                if w.winfo_exists():
+                    w.gate()
+            except (tk.TclError, AttributeError):   # still being built
+                pass
 
     def _build_side_panels(self):
         self.library = LibraryPanel(self)
@@ -623,6 +670,7 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
 
     def update_status(self):
         b = self.bank
+        self.update_menus()
         if b is None:
             self.status_var.set('No bank loaded.')
             return
@@ -731,26 +779,35 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
 
     def step_record(self, d):
         """KIT +/- : next/previous KIT, INST or SAMPLE depending on mode."""
-        if self.bank is None:
+        if not self.need_bank():
             return
         if self.mode == 'inst':
+            word, old = 'INST', self.inst_idx
             ids = self.bank.valid_indices('instrument')
-            if ids:
-                cur = self.inst_idx if self.inst_idx in ids else ids[0]
-                self.set_inst(ids[clamp(ids.index(cur) + d, 0, len(ids) - 1)])
-            self.render_lcd()
         elif self.mode == 'sample':
+            word, old = 'sample', self.sample_idx
             ids = self.bank.valid_indices('sample')
-            if ids:
-                cur = self.sample_idx if self.sample_idx in ids else ids[0]
-                self.sample_idx = ids[clamp(ids.index(cur) + d, 0, len(ids) - 1)]
-            self.render_lcd()
         else:
-            self.set_kit(clamp(self.kit_idx + d, 0, F.KIT_COUNT - 1))
+            word, old = 'kit', self.kit_idx
+            ids = list(range(F.KIT_COUNT))
+        if not ids:
+            return self.flash('This bank has no %ss yet.' % word)
+        new = ids[clamp(ids.index(old) + d, 0, len(ids) - 1)] \
+            if old in ids else ids[0]
+        if new == old:
+            return self.flash('That is the %s %s.' % (
+                'first' if d < 0 else 'last', word))
+        if word == 'kit':
+            return self.set_kit(new)
+        if word == 'INST':
+            self.set_inst(new)
+        else:
+            self.sample_idx = new
+        self.render_lcd()
 
     # ---- controls ------------------------------------------------------
     def set_mode(self, m):
-        if self.bank is None:
+        if not self.need_bank():
             return
         if m == 'inst' and self.inst_idx is None:
             self._follow_pad()
@@ -763,33 +820,40 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
         self.render_lcd()
 
     def turn_page(self, d, shift=False):
-        if self.bank is None:
+        if not self.need_bank():
             return
         n = len(MODES[self.mode])
         self.page_idx[self.mode] = (self.page_idx[self.mode] + d) % n
         self.render_lcd()
 
     def turn_value(self, d, shift=False):
-        if self.page:
+        if self.need_bank() and self.page:
             self.page.value(d, shift)
 
     def press_enter(self):
-        if self.page:
+        if self.need_bank() and self.page:
             self.page.enter()
 
     def press_edit(self):
-        if self.bank is None:
+        if not self.need_bank():
             return
         if self.page_idx[self.mode] == 0:
             self.goto_page(1)
         elif hasattr(self.page, 'enter_edit'):
             self.page.enter_edit()
+        else:
+            self.flash('Already on an edit screen: pick a value and press '
+                       'ENTER, or press EXIT to go back.')
 
     def press_exit(self):
+        if not self.need_bank():
+            return
         if self.page_idx[self.mode] > 0:
             self.goto_page(0)
         elif self.mode != 'kit':
             self.set_mode('kit')
+        else:
+            self.flash('Already at the first screen.')
 
     def _refresh_tables(self):
         w = self.tables_win
@@ -823,6 +887,7 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
     # ---- LCD -----------------------------------------------------------
     def render_lcd(self):
         self.commit()                    # record any edit not yet recorded
+        self.update_menus()
         for w in self.lcd.winfo_children():
             w.destroy()
         for m, b in self.mode_btns.items():

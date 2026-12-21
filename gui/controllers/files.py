@@ -254,6 +254,47 @@ class FileMixin(object):
         self.flash('%d kits reset to Init Kit (unsaved).' % len(ks), ms=8000)
         return True
 
+    def delete_insts(self, ids, ask=True):
+        """Delete several INSTs with one question and one undo step."""
+        ids = sorted(set(ids))
+        if len(ids) == 1:
+            return self.delete_item('inst', ids[0], ask)
+        b = self.bank
+        if b is None or not ids:
+            return False
+        self.commit()
+        pads = [x for i in ids
+                for x in MD.pads_using_inst(b, F.INST_USER_BASE + i)]
+        names = ', '.join('U%04d' % i for i in ids[:12]) + \
+            (' ...' if len(ids) > 12 else '')
+        msg = 'Delete %d INSTs (%s)?\n\n' % (len(ids), names)
+        if pads:
+            msg += ('%d pad(s) in %d kit(s) play them and will be switched '
+                    'OFF.\n\n' % (len(pads), len({k for k, _p in pads})))
+        msg += ('Their samples stay in the bank. Nothing is written until '
+                'you press WRITE.')
+        if ask and not messagebox.askyesno('Delete INSTs', msg, parent=self):
+            return False
+        for i in ids:
+            MD.delete_inst(b, i)
+        if self.clip and self.clip['kind'] == 'inst' and \
+                self.clip['idx'] in ids:
+            self.set_clip(None)
+        self.commit('Delete %d INSTs' % len(ids), merge=False)
+        if self.inst_idx in ids:
+            left = b.valid_indices('instrument')
+            self.set_inst(min(left, key=lambda i: abs(i - self.inst_idx))
+                          if left else 0)
+        if self.library is not None:
+            self.library.last = None
+        self._usage = None
+        self.update_status()
+        self.redraw_pads()
+        self.render_lcd()
+        self.flash('%d INSTs deleted, %d pad(s) switched off (unsaved).'
+                   % (len(ids), len(pads)), ms=8000)
+        return True
+
     def delete_samples(self, raws, ask=True):
         """Delete several samples with one question and one undo step.
         Highest number first, so the numbers still to go do not shift."""

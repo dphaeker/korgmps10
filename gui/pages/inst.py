@@ -776,11 +776,11 @@ class LayerListPage(InstBase):
         tv.configure(yscrollcommand=sb.set)
         sel = app.sel_blocks or ({app.current_cell()} - {None})
         ids = ['%d,%d' % rc for rc in sorted(sel) if tv.exists('%d,%d' % rc)]
-        self._quiet = True
+        # Tk reports this first selection later, like a click: _sel skips it
+        self._shown = ids
         if ids:
             tv.selection_set(ids)
             tv.see(ids[0])
-        self._quiet = False
         tv.bind('<<TreeviewSelect>>', self._sel)
         tv.bind('<Double-Button-1>', self._double)
         tv.bind('<Return>', self._open_key)
@@ -812,7 +812,8 @@ class LayerListPage(InstBase):
                 for i in self.tree.selection()]
 
     def _sel(self, e=None):
-        if getattr(self, '_quiet', False):
+        shown, self._shown = self._shown, None
+        if shown and set(shown) == set(self.tree.selection()):
             return
         app = self.app
         app.focus_area = 'blocks'

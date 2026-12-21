@@ -274,7 +274,7 @@ class PadMixin(object):
                       state='normal' if can else 'disabled')
         m.add_separator()
         m.add_command(label='Edit pad', command=lambda: self.edit_pad(p))
-        if Bank.inst_kind(num) == 'user':
+        if Bank.inst_kind(num) == 'user' and self._inst_ok(num):
             m.add_command(label='Edit its INST',
                           command=lambda: self.pad_to_inst(p))
             ii = num - F.INST_USER_BASE
