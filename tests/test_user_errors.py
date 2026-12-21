@@ -373,6 +373,9 @@ class TestEditor(Base):
 
     def test_a_kit_pastes_after_clicking_anywhere(self):
         app, ks = self.app, F.record_offset('kit', 3)
+        app.v_lib.set(True)             # hidden on a small screen
+        app.toggle_panel('library')
+        app.render_lcd()
         app.focus_area = 'lib:kit'
         app.library.lists['kit'].show(0)
         app.copy()
