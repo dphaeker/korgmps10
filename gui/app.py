@@ -17,6 +17,7 @@ try:
 except Exception:                                   # generated data is optional
     P = None
 
+from .browser import BrowserView
 from .controllers.blocks import BlockMixin
 from .controllers.clipboard import ClipboardMixin
 from .controllers.dragdrop import DragDropMixin
@@ -101,9 +102,14 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
         self._poll_job = None
         self._usage = None
         self._block_grids = []
-        self.library = self.inspector = None
-        self.layout = S.get('layout') if S.get('layout') in LAYOUTS else \
-            'panel'
+        self.library = self.inspector = self.browser = None
+        # 'layout' is the full editor's (panel / compact); the Library view
+        # covers it, and remembers which one to go back to
+        want = S.get('layout')
+        self.browsing = want == 'browser'
+        if self.browsing:
+            want = S.get('editor_layout')
+        self.layout = want if want in LAYOUTS else 'panel'
         self._set_layout_sizes()
         self.history = None
         self._next_label = None
@@ -263,10 +269,16 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
         vw.add_checkbutton(label='Inspector panel (pad, velocity, layout, FX)',
                            variable=self.v_insp,
                            command=lambda: self.toggle_panel('inspector'))
+        self.view_menu = vw
         vw.add_command(label='Tables: kits, INSTs, samples, pads...',
                        command=self.open_tables, accelerator='%s+T' % acc)
         vw.add_separator()
-        self.v_layout = tk.StringVar(value=self.layout)
+        self.v_layout = tk.StringVar(value='browser' if self.browsing else
+                                     self.layout)
+        vw.add_radiobutton(label='Library view: kits, instruments, samples',
+                           value='browser', variable=self.v_layout,
+                           command=lambda: self.set_layout('browser'),
+                           accelerator='%s+B' % acc)
         vw.add_radiobutton(label='Layout: MPS-10 panel', value='panel',
                            variable=self.v_layout,
                            command=lambda: self.set_layout('panel'))
@@ -301,6 +313,9 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
         for mod in ('Control', 'Command'):
             self.bind('<%s-t>' % mod, lambda e: self.open_tables())
             self.bind('<%s-k>' % mod, lambda e: self.open_connected())
+            self.bind('<%s-b>' % mod, lambda e: self.toggle_browser())
+            self.bind('<%s-f>' % mod, lambda e: self.browsing and
+                      self.browser.focus_search())
             self.bind('<%s-c>' % mod, self._key_copy)
             self.bind('<%s-v>' % mod, self._key_paste)
             self.bind('<%s-z>' % mod, lambda e: self.undo())
@@ -311,6 +326,7 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
     def _build_side_panels(self):
         self.library = LibraryPanel(self)
         self.inspector = InspectorPanel(self)
+        self.browser = BrowserView(self)
         sw = self.winfo_screenwidth()
         lib = self.prefs.get('show_library')
         ins = self.prefs.get('show_inspector')
@@ -329,6 +345,13 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
         for pw in (self.main, self.right):
             for w in pw.panes():
                 pw.forget(w)
+        for lab in ('Library panel*', 'Inspector panel*'):
+            self.view_menu.entryconfigure(
+                lab, state='disabled' if self.browsing else 'normal')
+        if self.browsing:
+            self.main.add(self.browser, minsize=560, stretch='always')
+            self._first_size(WIN_W + 16, 860)
+            return
         if self.v_lib.get():
             self.main.add(self.library, width=LIB_W, minsize=200,
                           stretch='never')
@@ -338,11 +361,15 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
         if self.v_insp.get():
             self.right.add(self.inspector, height=INSP_H, minsize=120,
                            stretch='always')
+        self._first_size(
+            WIN_W + 16 + (LIB_W + 6 if self.v_lib.get() else 0),
+            64 + self.unit_h + (INSP_H + 6 if self.v_insp.get() else 0))
+
+    def _first_size(self, w, h):
+        """Size the window once, at the start, to fit the screen."""
         if not self._sized:
             self._sized = True
             sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
-            w = WIN_W + 16 + (LIB_W + 6 if self.v_lib.get() else 0)
-            h = 64 + self.unit_h + (INSP_H + 6 if self.v_insp.get() else 0)
             self.geometry('%dx%d' % (min(w, sw - 20), min(h, sh - 80)))
 
     def toggle_panel(self, which):
@@ -431,8 +458,51 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
             self.unit_h = UNIT_H
         self.LCD_BODY_H = self.LCD_H - 30 - 24 - 6
 
+    def toggle_browser(self):
+        self.set_layout(self.layout if self.browsing else 'browser')
+
+    def save(self):
+        if self.browsing:
+            self.browser.save_typed()    # a value still being typed
+        return super().save()
+
+    # Copy and Paste read the library panel's selection; in the Library view
+    # that is what is picked in its lists
+    def copy(self):
+        if self.browsing:
+            self.browser.sync_library()
+        return super().copy()
+
+    def paste(self):
+        if self.browsing:
+            self.browser.sync_library()
+        return super().paste()
+
+    def _browse(self, on):
+        """Show the Library view, or go back to the full editor. The unit
+        stays built (and up to date) behind the Library view."""
+        self.browser.save_typed()
+        self.browsing = on
+        self.v_layout.set('browser' if on else self.layout)
+        self.save_prefs({'layout': 'browser' if on else self.layout,
+                         'editor_layout': self.layout})
+        self.layout_panels()
+        if on:
+            self.focus_area = 'lib:kit'
+            self.browser.reload()
+            self.browser.lists['kit'].canvas.focus_set()
+        else:
+            self.render_lcd()
+        self.update_status()
+
     def set_layout(self, name):
-        """Switch between the MPS-10 panel and the compact layout."""
+        """Switch between the Library view, the MPS-10 panel and the compact
+        layout."""
+        if name == 'browser' or self.browsing:
+            if name == 'browser' and not self.browsing:
+                self._browse(True)
+            elif name in LAYOUTS:
+                self._browse(False)
         if name not in LAYOUTS or name == self.layout:
             return
         self.layout = name
@@ -583,14 +653,15 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
     def _bind_keys(self):
         def guard(fn):
             def h(e):
-                if isinstance(self.focus_get(), tk.Entry):
-                    return
+                if self.browsing or isinstance(self.focus_get(), tk.Entry):
+                    return              # the Library view has its own keys
                 fn(e)
             return h
 
         def guard_tree(fn):
             def h(e):
-                if isinstance(self.focus_get(), (tk.Entry, ttk.Treeview)):
+                if self.browsing or isinstance(self.focus_get(), (
+                        tk.Entry, ttk.Treeview)):
                     return
                 fn(e)
             return h
@@ -608,7 +679,8 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
         self.bind('<Prior>', guard(lambda e: self.step_record(-1)))
         self.bind('<Next>', guard(lambda e: self.step_record(1)))
         self.bind('<Control-s>', lambda e: self.save())
-        self.bind('<space>', guard(lambda e: self.stop_all()))
+        self.bind('<space>', lambda e: isinstance(
+            self.focus_get(), tk.Entry) or self.stop_all())
         self.bind('<o>', guard(lambda e: self.toggle_pad()))
         for k in ('Delete', 'BackSpace'):
             self.bind('<%s>' % k, guard(lambda e: isinstance(
@@ -635,6 +707,8 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
             self.status_var.set('UNSAVED: %s   press WRITE to save%s'
                                 % (', '.join(parts), rp_txt))
         self.btn_write.set_lit(b.needs_save(), LED_RED)
+        if self.browser is not None:
+            self.browser.show_dirty()
         self._update_undo_ui()
 
     def flash(self, text, ms=4000):
@@ -815,6 +889,8 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
             if self.inspector is not None and self.v_insp.get():
                 self.inspector.refresh()
             self._usage = None
+            if self.browsing:
+                self.browser.refresh()
 
     # ---- LCD -----------------------------------------------------------
     def render_lcd(self):
@@ -830,6 +906,8 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
                      'pick a folder like\nMPS_10/ALL_DATA2/User01',
                      bg=LCD_BG, fg=LCD_DIM, font=F_LCD).pack()
             self.page = None
+            if self.browser is not None and self.browsing:
+                self.browser.refresh()
             return
         pages = MODES[self.mode]
         idx = self.page_idx[self.mode]
@@ -854,6 +932,10 @@ class App(LogMixin, HistoryMixin, FileMixin, BlockMixin, DragDropMixin, Clipboar
 
     def _side_rebuild(self):
         self._usage = None
+        if self.browsing:
+            if self.browser is not None:
+                self.browser.refresh()
+            return
         if self.inspector is not None and self.v_insp.get():
             self.inspector.rebuild()
         if self.library is not None and self.v_lib.get():

@@ -54,6 +54,7 @@ In `utilities/`:
 | `mps10_import.py` | WAV import: INSTs from files, folders into INSTs and kits |
 | `mps10_preset.py` | Ableton drum rack (.adg) preset import |
 | `mps10_usage.py` | Who uses what (samples → INSTs → kit pads), for the library panel |
+| `mps10_browse.py` | What the Library view lists: drum types, takes of one drum, velocity ranges, links, sizes, problems |
 | `mps10_delete.py` | Deleting kits, INSTs and samples the way the device leaves empty slots |
 | `mps10_undo.py` | Undo / redo: command history of byte changes and file moves |
 | `mps10_usb.py` | Save to a USB flash drive in the device's folder layout |
@@ -437,6 +438,40 @@ offers **Put INST on PAD n**. Every change can be undone.
 
 The library and inspector panels, drag and drop, and undo work the same in
 both.
+
+### Library view
+
+**View > Library view** (Cmd+B, or Ctrl+B) replaces the device's screen and
+pads with three lists side by side: **Kits**, **Instruments** and
+**Samples**. The same shortcut goes back. The choice is remembered.
+
+![Library view](docs/library_view.png)
+
+- **The lists are linked.** Pick a kit and the other two show what is in it.
+  Pick an instrument and the samples list shows its layers from hard to soft
+  hits, with the velocity range of each. Pick a sample and everything that
+  uses it stays bright while the rest fades. **Show everything** (or Esc)
+  clears that.
+- **Sorted by drum.** Kicks, snares, toms, hi-hats and so on each have a
+  colour, guessed from the name. Takes of one drum (`SNARE_V1`, `SNARE_V2`
+  ...) fold into one line. The small button above a list sorts it by name,
+  number or size instead.
+- **The coloured bar** on an instrument is its velocity layers, soft on the
+  left and hard on the right. Rows inside it are round robins.
+- **Search** (Cmd+F) looks in all three lists. A kit is also found by the
+  instruments on it. **In use / Not used** means reachable from a kit.
+  **Needs attention** lists instruments without samples or silent on soft
+  hits, samples without a WAV, and kits that play a deleted instrument.
+- **Click** an instrument or sample to hear it, Space to stop or play again.
+  Arrow keys move through a list, Left / Right go to the next one.
+- **At the bottom left** is where each instrument sits in the open kit. Drag
+  an instrument or sample there to put it in that place, or drag one place
+  onto another to swap them. Several samples become one instrument, the first
+  one loudest.
+- **At the bottom right** you can rename the picked item and set its level.
+  Click the bar to hear a velocity. **More** (or a right-click) has copy,
+  paste, duplicate, batch rename, delete and the rest of the Tables actions.
+- A double-click opens the item with all its settings in the full editor.
 
 ### Undo and redo
 
