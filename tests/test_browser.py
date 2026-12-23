@@ -123,6 +123,25 @@ class TestModel(Case):
         self.assertTrue(names[0].endswith('V12'), names)
         self.assertTrue(names[-1].endswith('V1'), names)
 
+    def test_move_a_velocity_edge(self):
+        buf = self.bank.buf['instrument']
+        for ii in (self.snare, self.hat):
+            n = len(BR.zones(buf, ii))
+            for i in range(n):
+                zs = BR.zones(buf, ii)
+                lo, hi = BR.zone_limits(zs, zs[i])
+                want = [(z.lo, z.hi) for z in zs]
+                for v in (lo, hi, (lo + hi) // 2):
+                    if lo == hi:
+                        continue            # the softest starts at 1
+                    zs = BR.zones(buf, ii)
+                    self.assertTrue(BR.set_zone_lo(buf, ii, zs, zs[i], v))
+                    want[i] = (v, want[i][1])
+                    want[i + 1] = (want[i + 1][0], v - 1)
+                    self.assertEqual([(z.lo, z.hi) for z in zs], want)
+                    self.assertEqual([(z.lo, z.hi) for z in
+                                      BR.zones(buf, ii)], want)
+
     def test_links(self):
         br = self.br
         self.assertEqual(br.insts_of_kit(1), [self.snare, self.hat])
@@ -229,6 +248,37 @@ class ViewCase(Case):
         c.event_generate('<ButtonRelease-1>', x=tx, y=ty)
         self.app.update()
 
+    def cell(self, canvas, label, nth=0):
+        """A value on a canvas (a list's, the map or the card's grid)."""
+        layer = canvas.v
+        got = [c for c in layer.cells if c['how'] != 'action' and
+               c['what'].label == label]
+        return layer, got[nth]
+
+    def value(self, canvas, label, text, nth=0, key='<Return>'):
+        """Click a number and type another one."""
+        layer, cell = self.cell(canvas, label, nth)
+        self.press_at(layer, cell)
+        layer.entry.focus_force()
+        self.app.update()
+        layer.entry.var.set(text)
+        layer.entry.event_generate(key)
+        self.app.update()
+
+    def press_at(self, layer, cell, to=None):
+        """Click a value, or drag it to fraction *to* of its width."""
+        c = layer.c
+        x0, y0, x1, y1 = cell['rect']
+        x = int((x0 + x1) / 2 - c.canvasx(0))
+        y = int((y0 + y1) / 2 - c.canvasy(0))
+        c.event_generate('<ButtonPress-1>', x=x, y=y)
+        if to is not None:
+            x = int(round(x0 + (x1 - x0) * to - c.canvasx(0)))
+            c.event_generate('<B1-Motion>', x=x, y=y)
+            self.app.update()
+        c.event_generate('<ButtonRelease-1>', x=x, y=y)
+        self.app.update()
+
     def keys(self, kind):
         return self.v.lists[kind].items()
 
@@ -324,14 +374,7 @@ class TestView(ViewCase):
         # a value that is no number is refused and put back
         self.click('inst', ('inst', self.snare))
         before = bytes(self.app.bank.buf['instrument'])
-        box = [w for f in v.detail.winfo_children()
-               for w in f.winfo_children()
-               if isinstance(w, tkinter.Entry) and w is not v.name_entry][0]
-        box.focus_force()
-        self.app.update()
-        box.var.set('loud')
-        box.event_generate('<Return>')
-        self.app.update()
+        self.value(v.grid, 'Level', 'loud')
         self.assertEqual(bytes(self.app.bank.buf['instrument']), before)
 
     def test_drag_onto_the_kit(self):
@@ -454,6 +497,241 @@ class TestView(ViewCase):
         self.app.load_bank(self.dir)
         self.app.update()
         self.assertEqual(self.v.focus, ('kit', 0))
+
+
+class TestQuickEdits(ViewCase):
+    """Changing things right where they are shown."""
+
+    def inst_byte(self, ii, off):
+        return self.app.bank.buf['instrument'][
+            F.record_offset('instrument', ii) + off]
+
+    def place(self, p, off, k=0):
+        return self.app.bank.buf['kit'][
+            F.record_offset('kit', k) + 640 + 16 * p + off]
+
+    def test_drag_a_level_in_the_list(self):
+        v = self.v
+        old = self.inst_byte(self.snare, 24)
+        l = v.lists['inst']
+        i = l.index(('inst', self.snare))
+        rows = [r for r in l.rows if r['kind'] == 'item' and
+                r['key'][0] == 'inst']
+        layer, cell = self.cell(l, 'Level', rows.index(l.rows[i]))
+        before = v.focus
+        self.press_at(layer, cell, 0.25)
+        self.assertAlmostEqual(self.inst_byte(self.snare, 24), 25, delta=2)
+        self.assertEqual(v.focus, before)       # nothing was picked
+        self.app.undo()
+        self.app.update()
+        self.assertEqual(self.inst_byte(self.snare, 24), old)
+
+    def test_kit_level_and_kit_map(self):
+        v = self.v
+        self.value(v.lists['kit'], 'Level', '55')
+        self.assertEqual(self.app.bank.buf['kit'][
+            F.record_offset('kit', 0) + 24], 55)
+        self.value(v.map, 'Pan', 'L5')
+        self.assertEqual(self.place(0, 5), 256 - 5)
+        self.played.clear()
+        self.press_at(*self.cell(v.map, 'Level'), to=0.4)
+        self.assertAlmostEqual(self.place(0, 4), 40, delta=3)
+        self.assertTrue(self.played)            # you hear the new level
+        self.assertNotEqual(self.app.pad_inst_number(0), 0)
+
+    def test_tab_goes_on_to_the_next_number(self):
+        v = self.v
+        self.click('inst', ('inst', self.snare))
+        self.value(v.grid, 'Level', '61', key='<Tab>')
+        self.assertIsNotNone(v.grid.v.entry)
+        v.grid.v.entry.var.set('-3')
+        v.grid.v.entry.event_generate('<Return>')
+        self.app.update()
+        self.assertEqual(self.inst_byte(self.snare, 24), 61)
+        self.assertEqual(self.inst_byte(self.snare, 25), 253)
+        self.assertIsNone(v.grid.v.entry)
+
+    def test_layer_values(self):
+        v = self.v
+        self.click('inst', ('inst', self.snare))
+        l = v.lists['sample']
+        self.assertEqual(len(v.br.inst(self.snare).zones), 12)
+        self.value(l, 'From velocity', '120')
+        zs = v.br.inst(self.snare).zones
+        self.assertEqual((zs[0].lo, zs[1].hi), (120, 119))
+        self.value(l, 'Level', '70', nth=1)
+        z = zs[1]
+        self.assertEqual(self.inst_byte(
+            self.snare, F.OSC1_BASE + 84 + 16 * z.first + 4), 70)
+        # picking the layer shows the same values on the card
+        r = [r for r in l.rows if r.get('slot')][1]
+        y = int(l.tops[l.rows.index(r)] + 20)
+        l.canvas.event_generate('<ButtonPress-1>', x=30, y=y)
+        l.canvas.event_generate('<ButtonRelease-1>', x=30, y=y)
+        self.app.update()
+        self.assertEqual(self.cell(v.grid, 'Level')[1]['what'].get(), 70)
+        self.value(v.grid, 'Decay', '33')
+        self.assertEqual(self.inst_byte(
+            self.snare, F.OSC1_BASE + 84 + 16 * z.first + 9), 33)
+        self.assertEqual(self.cell(v.grid, 'Decay')[1]['what'].get(), 33)
+
+    def test_drag_a_velocity_edge(self):
+        v = self.v
+        v.show_all()
+        self.click('inst', ('inst', self.hat))
+        zs = v.br.inst(self.hat).zones
+        was = zs[0].lo
+        bar, w = v.bar, v.bar.winfo_width()
+        x = int(round(w * (zs[0].lo - 1) / 127.0))
+        bar.event_generate('<ButtonPress-1>', x=x, y=20)
+        bar.event_generate('<B1-Motion>', x=int(w * 0.95), y=20)
+        self.app.update()
+        bar.event_generate('<ButtonRelease-1>', x=int(w * 0.95), y=20)
+        self.app.update()
+        now = v.br.inst(self.hat).zones
+        self.assertAlmostEqual(now[0].lo, 121, delta=2)
+        self.assertEqual(now[1].hi, now[0].lo - 1)
+        self.assertEqual([z.samples for z in now], [z.samples for z in zs])
+        self.app.undo()
+        self.app.update()
+        self.assertEqual(v.br.inst(self.hat).zones[0].lo, was)
+
+    def test_several_at_once(self):
+        v = self.v
+        v.show_all()
+        self.click('inst', ('inst', self.snare))
+        self.click('inst', ('inst', self.crash), state=4)
+        self.assertEqual(len(v.lists['inst'].sel), 2)
+        self.value(v.grid, 'Level', '42')
+        self.assertEqual([self.inst_byte(i, 24) for i in (
+            self.snare, self.hat, self.crash)][::2], [42, 42])
+        self.assertNotEqual(self.inst_byte(self.hat, 24), 42)
+        self.value(v.grid, 'Transpose', '2')
+        self.app.undo()
+        self.app.update()
+        self.assertEqual([self.inst_byte(i, 25) for i in (
+            self.snare, self.crash)], [0, 0])
+
+    def test_put_it_on_a_place(self):
+        v = self.v
+        v.show_all()
+        self.click('inst', ('inst', self.crash))
+        got = [c for c in v.grid.v.cells if c['how'] == 'action']
+        self.assertEqual(len(got), 15)
+        self.press_at(v.grid.v, got[5])
+        self.assertEqual(self.app.pad_inst_number(5),
+                         F.INST_USER_BASE + self.crash)
+        self.value(v.grid, 'Level', '33', nth=1)    # now: its place's level
+        self.assertEqual(self.place(5, 4), 33)
+
+    def slots(self):
+        return [r['slot'] for r in self.v.lists['sample'].rows
+                if r.get('slot')]
+
+    def sams(self, ii):
+        return [z.samples for z in self.v.br.inst(ii).zones]
+
+    def test_swap_remove_and_add_layers(self):
+        v, app = self.v, self.app
+        v.show_all()
+        self.click('inst', ('inst', self.hat))
+        a, b, c = [z[0] for z in self.sams(self.hat)]
+        extra = v.br.inst(self.crash).samples[0]
+        v.set_sample(self.slots()[1], F.SAMPLE_USER_BASE + extra)
+        app.update()
+        new = F.SAMPLE_USER_BASE + extra
+        self.assertEqual(self.sams(self.hat), [[a], [new], [c]])
+        v.remove_layer(self.slots()[1])
+        app.update()
+        self.assertEqual(self.sams(self.hat), [[a], [c]])
+        lo = v.br.inst(self.hat).zones[0].lo
+        v.add_layers(self.hat, [extra])
+        app.update()
+        self.assertEqual(self.sams(self.hat), [[a], [c], [new]])
+        self.assertEqual(v.br.inst(self.hat).zones[0].lo, lo)
+        with mock.patch('gui.browser.Chooser') as ch:
+            v.add_take(self.slots()[0])
+            ch.call_args[0][4](new)
+        app.update()
+        self.assertEqual(self.sams(self.hat), [[a, new], [c], [new]])
+        for _ in range(4):
+            app.undo()
+        app.update()
+        self.assertEqual(self.sams(self.hat), [[a], [b], [c]])
+
+    def test_drop_samples_on_instruments_and_layers(self):
+        v, app = self.v, self.app
+        v.show_all()
+        extra = v.br.inst(self.crash).samples[0]
+        num = F.SAMPLE_USER_BASE + extra
+
+        def spot(kind, i):
+            l = v.lists[kind]
+            c = l.canvas
+            return c.winfo_rootx() + 40, int(
+                c.winfo_rooty() + l.tops[i] - c.canvasy(0) + 15)
+        self.click('inst', ('inst', self.hat))
+        l = v.lists['inst']
+        v.drop([('sample', extra)], *spot(
+            'inst', l.index(('inst', self.hat))))
+        app.update()
+        self.assertEqual(self.sams(self.hat)[-1], [num])
+        old = self.sams(self.hat)
+        i = [n for n, r in enumerate(v.lists['sample'].rows)
+             if r.get('slot')]
+        v.show_target([('sample', extra)], *spot('sample', i[0]))
+        self.assertIs(v.lists['sample'].over, v.lists['sample'].rows[i[0]])
+        v.show_target(None, None, None)
+        # one layer onto another: they trade places
+        r = v.lists['sample'].rows[i[0]]
+        v.picked('sample', r['key'], quiet=True, slot=r['slot'])
+        app.update()
+        v.drop([r['key']], *spot('sample', i[2]))
+        app.update()
+        self.assertEqual(self.sams(self.hat),
+                         [old[2], old[1], old[0], old[3]])
+        # a sample from elsewhere replaces
+        v.drop([('sample', extra)], *spot('sample', i[1]))
+        app.update()
+        self.assertEqual(self.sams(self.hat)[1], [num])
+
+    def test_add_to_a_split_instrument(self):
+        v = self.v
+        extra = v.br.inst(self.crash).samples[0]
+        old = v.br.inst(self.snare).zones
+        v.add_layers(self.snare, [extra])
+        self.app.update()
+        zs = v.br.inst(self.snare).zones
+        self.assertEqual(len(zs), 13)
+        self.assertEqual([(z.lo, z.hi) for z in zs[:11]],
+                         [(z.lo, z.hi) for z in old[:11]])
+        self.assertEqual(zs[-1].samples, [F.SAMPLE_USER_BASE + extra])
+        self.assertEqual(zs[-1].lo, 1)
+        v.add_layers(self.snare, [extra] * 5)       # does not fit: nothing
+        self.app.update()
+        self.assertEqual(len(v.br.inst(self.snare).zones), 13)
+
+    def test_waveform_start(self):
+        v = self.v
+        si = v.br.inst(self.hat).samples[0]
+        b = self.app.bank.buf['sample']
+        o = F.record_offset('sample', si)
+        end = F.get_field(b, o + 28, 'u32')
+        self.assertGreater(end, 1000)
+        v.picked('sample', ('sample', si), quiet=True)
+        self.app.update()
+        w = v.bar.winfo_width()
+        v.bar.event_generate('<ButtonPress-1>', x=1, y=30)
+        v.bar.event_generate('<B1-Motion>', x=w // 2, y=30)
+        v.bar.event_generate('<ButtonRelease-1>', x=w // 2, y=30)
+        self.app.update()
+        self.assertAlmostEqual(F.get_field(self.app.bank.buf['sample'],
+                                           o + 24, 'u32'), end / 2,
+                               delta=end / 50)
+        self.app.undo()
+        self.app.update()
+        self.assertEqual(F.get_field(self.app.bank.buf['sample'], o + 24,
+                                     'u32'), 0)
 
 
 class TestOtherLayouts(ViewCase):

@@ -9,75 +9,43 @@ What the lists contain is worked out in utilities/mps10_browse.py.
 
 
 import tkinter as tk
-import tkinter.font as tkfont
 
 import mps10_audio as A
 import mps10_browse as BR
 import mps10_fields as F2
 import mps10_format as F
+import mps10_layout as LY
 from mps10_bank import Bank
 
 from .tables import InstSpec, KitSpec, SampleSpec
-from .theme import COPY_MASK, FONT, PAD_LONG, PAD_NAMES, RIGHT_CLICK
+from . import quick_params as QP
+from .theme import COPY_MASK, PAD_LONG, PAD_NAMES, RIGHT_CLICK
 from .util import clamp, wav_peaks
+from .values import (
+    ACCENT, ALERT, BG, CARD, DIM, FAINT, FIELD, F_BIG, F_BOLD, F_COL, F_HEAD,
+    F_NAME, F_SUB, HOVER, LINE, LINK, PICK, TEXT, ValueGrid, ValueLayer, fit,
+    mix, together)
 from .wave_editor import WaveEditor
-from .widgets import AutoScrollbar, Menu, _wheel_scroll
+from .widgets import AutoScrollbar, Chooser, Menu, _wheel_scroll
 
-# ------------------------------------------------------------- look --------
-BG, CARD, FIELD = '#15171c', '#1c1f26', '#262a33'
-HOVER, PICK, LINK = '#242833', '#2c4468', '#232c3b'
-LINE, TEXT, DIM, FAINT = '#2b303a', '#eceef3', '#9aa2b1', '#666e7e'
-ACCENT, ALERT = '#7db0ff', '#ffb454'
 TYPE_COLOR = {'kick': '#ef7d57', 'snare': '#f2c14e', 'tom': '#5fb3e6',
               'hat': '#8bd17c', 'cymbal': '#b79bf5', 'perc': '#f28cb1',
               'loop': '#4fd0c0', 'other': '#8b93a3'}
 TYPE_NAME = dict(BR.TYPES)
-# sizes in pixels, so rows fit their text on every screen
-F_NAME, F_BOLD = (FONT, -13), (FONT, -13, 'bold')
-F_SUB, F_HEAD = (FONT, -11), (FONT, -12, 'bold')
-F_COL, F_BIG = (FONT, -15, 'bold'), (FONT, -18, 'bold')
-
 KINDS = ('kit', 'inst', 'sample')
 LIST_OF = {'kit': 'kit', 'inst': 'inst', 'finst': 'inst', 'sample': 'sample',
            'fsample': 'sample'}
 STATUS = (('all', 'All'), ('used', 'In use'), ('unused', 'Not used'),
           ('problem', 'Needs attention'))
 SHIFT = 0x0001
-
-
-def mix(a, b, t):
-    """Colour *a* faded towards *b* (t = 0 gives a, 1 gives b)."""
-    pa, pb = ([int(c[i:i + 2], 16) for i in (1, 3, 5)] for c in (a, b))
-    return '#%02x%02x%02x' % tuple(int(x + (y - x) * t)
-                                   for x, y in zip(pa, pb))
+OSC_BASE = {1: F.OSC1_BASE, 2: F.OSC2_BASE}
+FULL = 'All 8 places for samples are used here. Take one out, or drop the ' \
+    'sample on a layer to replace it.'
+CARD_H = 306                        # the card at the bottom
 
 
 def plural(n, word):
     return '%d %s%s' % (n, word, '' if n == 1 else 's')
-
-
-_FONTS = {}
-
-
-def fit(widget, text, font, width):
-    """*text* cut to *width* pixels, with '…' when something is left out."""
-    key = (str(widget.winfo_toplevel()), font)
-    f = _FONTS.get(key)
-    try:
-        full = f.measure(text)
-    except (AttributeError, tk.TclError):       # first use, or a new window
-        f = _FONTS[key] = tkfont.Font(root=widget, font=font)
-        full = f.measure(text)
-    if full <= width:
-        return text
-    lo, hi = 0, len(text)
-    while lo < hi:
-        m = (lo + hi + 1) // 2
-        if f.measure(text[:m] + '…') <= width:
-            lo = m
-        else:
-            hi = m - 1
-    return text[:lo].rstrip() + '…' if lo else ''
 
 
 class Chip(tk.Label):
@@ -119,13 +87,15 @@ class RowList(tk.Frame):
         self.rows, self.tops, self.total = [], [], 0
         self.sel, self.cursor, self.anchor = set(), None, None
         self.marks = None               # None, or the keys to light up
-        self.hover = None
+        self.hover = self.over = None   # over: drop target while dragging
         self._drag = None
         self._job = None
+        self._top = 0.0
         c = self.canvas = tk.Canvas(self, bg=BG, highlightthickness=0,
                                     width=200, height=120, takefocus=1,
                                     yscrollincrement=16)
         c.pack(fill='both', expand=True)
+        self.v = ValueLayer(c, view, self.redraw)
         self.bar = AutoScrollbar(self, c, command=c.yview, width=9, bg='#3a404c',
                                  troughcolor=BG, activebackground='#566072',
                                  bd=0, relief='flat', highlightthickness=0)
@@ -199,6 +169,9 @@ class RowList(tk.Frame):
 
     def _scrolled(self, a, b):
         self.bar.set(a, b)
+        if self.v.entry is not None and self._top != a:
+            self.view.save_typed()      # the box would stay behind
+        self._top = a
         self.redraw()
 
     def redraw(self):
@@ -209,6 +182,7 @@ class RowList(tk.Frame):
         self._job = None
         c = self.canvas
         c.delete('all')
+        self.v.begin()
         y0 = c.canvasy(0)
         y1 = y0 + c.winfo_height()
         w = c.winfo_width()
@@ -231,6 +205,9 @@ class RowList(tk.Frame):
                 faint = self.marks is not None and key not in self.marks \
                     and key not in self.sel
                 r['draw'](c, y, w, r['h'], bg, faint)
+                if r is self.over:
+                    c.create_rectangle(1, y + 1, w - 2, y + r['h'] - 1,
+                                       outline=ACCENT, width=2)
 
     def _draw_head(self, r, y, w):
         c, h = self.canvas, r['h']
@@ -270,17 +247,33 @@ class RowList(tk.Frame):
     def _hover(self, e):
         r = self._at(e)
         self._set_hover(r['key'] if r and r['kind'] != 'note' else None)
+        self.canvas.configure(cursor=self.v.cursor(e) or (
+            'hand2' if self.hover else ''))
+
+    def row_under(self, xr, yr):
+        """The row at a screen position, None outside the list."""
+        c = self.canvas
+        x, y = xr - c.winfo_rootx(), yr - c.winfo_rooty()
+        if not (0 <= x < c.winfo_width() and 0 <= y < c.winfo_height()):
+            return None
+        return self._at(type('E', (), {'x': x, 'y': y}))
+
+    def set_over(self, row):
+        if row is not self.over:
+            self.over = row
+            self.redraw()
 
     def _set_hover(self, key):
         if key != self.hover:
             self.hover = key
-            self.canvas.configure(cursor='hand2' if key else '')
             self.redraw()
 
     def _press(self, e):
+        self._drag = None
+        if not e.state & 0x000D and self.v.press(e):
+            return                      # a value on the row, not the row
         self.canvas.focus_set()
         r = self._at(e)
-        self._drag = None
         if r is None or r['kind'] == 'note':
             return
         if r['kind'] == 'head':
@@ -304,9 +297,11 @@ class RowList(tk.Frame):
         self.cursor = key
         self._drag = {'x': e.x_root, 'y': e.y_root, 'win': None,
                       'keys': self.picked(), 'single': None}
-        self.view.picked(self.kind, key)
+        self.view.picked(self.kind, key, slot=r.get('slot'))
 
     def _motion(self, e):
+        if self.v.motion(e):
+            return
         d = self._drag
         if not d or not d['keys'] or self.kind == 'kit':
             return
@@ -315,15 +310,17 @@ class RowList(tk.Frame):
                 return
             d['win'] = self.view.ghost(self.view.label(d['keys']))
         d['win'].geometry('+%d+%d' % (e.x_root + 12, e.y_root + 8))
-        self.view.map.hilite(e.x_root, e.y_root)
+        self.view.show_target(d['keys'], e.x_root, e.y_root)
 
     def _release(self, e):
+        if self.v.release(e):
+            return
         d, self._drag = self._drag, None
         if not d:
             return
         if d['win'] is not None:
             d['win'].destroy()
-            self.view.map.hilite(None, None)
+            self.view.show_target(None, None, None)
             self.view.drop(d['keys'], e.x_root, e.y_root)
         elif d['single'] is not None:           # a plain click after all
             self.sel, self.anchor = {d['single']}, d['single']
@@ -332,6 +329,8 @@ class RowList(tk.Frame):
 
     def _double(self, e):
         r = self._at(e)
+        if self.v.at(e) is not None:    # e.g. one ✕ takes out one layer
+            return
         if r is not None and r['kind'] == 'head':
             self.view.toggle_group(r)
         elif r is not None and r['kind'] == 'item':
@@ -340,13 +339,14 @@ class RowList(tk.Frame):
 
     def _menu(self, e):
         r = self._at(e)
-        if r is None or r['kind'] != 'item':
+        if r is None or r['kind'] != 'item' or self.v.menu(e):
             return 'break'
         self.canvas.focus_set()
         if r['key'] not in self.sel:
             self.sel, self.anchor = {r['key']}, r['key']
             self.cursor = r['key']
-            self.view.picked(self.kind, r['key'], quiet=True)
+        self.view.picked(self.kind, r['key'], quiet=True,
+                         slot=r.get('slot'))
         self.view.menu(self.picked(), e)
         return 'break'
 
@@ -364,7 +364,8 @@ class RowList(tk.Frame):
 class KitMap(tk.Canvas):
     """Where the open kit's instruments sit: one cell per place you can hit.
     Click plays it, drag a cell onto another to swap them, drop instruments
-    or samples from the lists to put them there."""
+    or samples from the lists to put them there. Level and pan are right on
+    the cell."""
 
     COLS = 5
 
@@ -374,7 +375,10 @@ class KitMap(tk.Canvas):
         self.view, self.app = view, view.app
         self.over = None
         self._drag = None
+        self.v = ValueLayer(self, view, self.draw)
         self.bind('<Configure>', lambda e: self.draw())
+        self.bind('<Motion>', lambda e: self.configure(
+            cursor=self.v.cursor(e) or ''))
         self.bind('<ButtonPress-1>', self._press)
         self.bind('<B1-Motion>', self._motion)
         self.bind('<ButtonRelease-1>', self._release)
@@ -396,29 +400,53 @@ class KitMap(tk.Canvas):
 
     def draw(self):
         self.delete('all')
-        br = self.view.br
-        if br is None or not br.has('kit', self.app.kit_idx):
+        self.v.begin()
+        br, app = self.view.br, self.app
+        if br is None or not br.has('kit', app.kit_idx):
             return
-        pads = {p: (n, t) for p, n, t in br.kit(self.app.kit_idx).pads}
+        pads = {p: (n, t) for p, n, t in br.kit(app.kit_idx).pads}
         lit = self.view.lit_numbers()
         for p in range(15):
             x0, y0, x1, y1 = self.rect(p)
             num, typ = pads.get(p, (0, None))
             on = num and num in lit
+            bg = PICK if on else FIELD if num else BG
             self.create_rectangle(
-                x0, y0, x1, y1, fill=PICK if on else FIELD if num else BG,
+                x0, y0, x1, y1, fill=bg,
                 outline=ACCENT if p == self.over else LINE if num else FIELD,
                 width=2 if p == self.over else 1)
-            if num:
-                self.create_rectangle(x0, y0, x0 + 4, y1,
-                                      fill=TYPE_COLOR[typ], outline='')
-            self.create_text(x0 + 11, y0 + 5, anchor='nw', text=PAD_NAMES[p],
+            self.create_text(x0 + 11, y0 + 11, anchor='w', text=PAD_NAMES[p],
                              fill=DIM if num else FAINT, font=F_SUB)
-            if num:
-                self.create_text(
-                    x0 + 11, y1 - 6, anchor='sw', fill=TEXT, font=F_NAME,
-                    text=fit(self, br.bank.inst_label(num), F_NAME,
-                             x1 - x0 - 16))
+            if not num:
+                continue
+            color = TYPE_COLOR[typ]
+            self.create_rectangle(x0, y0, x0 + 4, y1, fill=color, outline='')
+            ps = QP.place_params(app, app.kit_idx, p)
+            level, pan, pitch, mode = ps[0], ps[1], ps[2], ps[4]
+            tag, tall = 0, y1 - y0 >= 68 and x1 - x0 > 110
+            if mode.get() and not tall:
+                tag = 52 if x1 - x0 > 110 else 0
+                if tag:
+                    self.create_text(x1 - 6, y0 + 11, anchor='e', fill=DIM,
+                                     text=mode.display(), font=F_SUB)
+            lx = x0 + 11 + 9 * len(PAD_NAMES[p])
+            self.create_text(lx, y0 + 11, anchor='w', fill=TEXT,
+                             font=F_NAME, text=fit(
+                                 self, br.bank.inst_label(num), F_NAME,
+                                 x1 - lx - 5 - tag))
+            by, bx = min(y1 - 5, y0 + 44), x0 + 11
+            mid = bx + (x1 - 6 - bx) * 0.62
+            self.v.bar(level, bx, by - 17, mid, by, color, bg,
+                       after=lambda p=p: self._hear(p))
+            self.v.bar(pan, mid + 4, by - 17, x1 - 6, by, DIM, bg)
+            if tall:
+                self.v.box(mode, bx, by + 4, mid, by + 21, bg=BG)
+                self.v.box(pitch, mid + 4, by + 4, x1 - 6, by + 21, bg=BG)
+
+    def _hear(self, p):
+        """A level change is easier to judge when you hear it."""
+        if self.app.prefs['audio_on']:
+            self.app.play_pad(p, 100)
 
     def hilite(self, xr, yr):
         p = None if xr is None else self.pad_at(xr - self.winfo_rootx(),
@@ -436,6 +464,8 @@ class KitMap(tk.Canvas):
         return app.click_velocity(p)
 
     def _press(self, e):
+        if self.v.press(e):
+            return
         p = self.pad_at(e.x, e.y)
         if p is None or self.app.bank is None:
             return
@@ -448,8 +478,12 @@ class KitMap(tk.Canvas):
         if num:
             self.view.show_inst(num)
             app.play_pad(p, self.velocity(p, e.y))
+        else:
+            self.draw()
 
     def _motion(self, e):
+        if self.v.motion(e):
+            return
         d = self._drag
         if not d or not self.app.pad_inst_number(d['p']):
             return
@@ -462,6 +496,8 @@ class KitMap(tk.Canvas):
         self.hilite(e.x_root, e.y_root)
 
     def _release(self, e):
+        if self.v.release(e):
+            return
         d, self._drag = self._drag, None
         if not d or d['win'] is None:
             return
@@ -473,7 +509,8 @@ class KitMap(tk.Canvas):
 
     def _menu(self, e):
         p, app = self.pad_at(e.x, e.y), self.app
-        if p is None or app.bank is None or not app.bank.is_loaded('kit'):
+        if p is None or app.bank is None or \
+                not app.bank.is_loaded('kit') or self.v.menu(e):
             return 'break'
         app.pad_idx, app.sel_pads, app.focus_area = p, set(), 'pad'
         num, name = app.pad_inst_number(p), PAD_LONG[p].capitalize()
@@ -489,7 +526,7 @@ class KitMap(tk.Canvas):
         m.add_command(label=can or 'Paste', command=app.paste,
                       state='normal' if can else 'disabled')
         m.add_separator()
-        m.add_command(label='Level, pan and more in the full editor',
+        m.add_command(label='Open it in the full editor',
                       command=lambda: self.view.leave(
                           lambda: app.edit_pad(p)))
         self.view.popup(m, e)
@@ -514,12 +551,18 @@ class BrowserView(tk.Frame):
         self.open_groups, self.shut_groups = set(), set()
         self._seen = (None, None, None)
         self._refresh_job = self._search_job = None
+        self.slot = None                # (oscillator, block) of the layer
+        self._card_of = None
+        self.grid = self.bar = None     # on the card at the bottom
         self._saving = False
         self._typing = None             # save() of the edit box in use
         self._peaks, self._wanted, self._peak_job = {}, [], None
         self._build_bar()
-        self._build_card()
+        self.split = tk.PanedWindow(self, orient='vertical', bg=LINE,
+                                    sashwidth=4, bd=0, sashrelief='flat')
+        self.split.pack(fill='both', expand=True)
         self._build_lists()
+        self._build_card()
         for w in (self, self.map):
             w.bind('<Escape>', lambda e: self.show_all())
 
@@ -575,9 +618,9 @@ class BrowserView(tk.Frame):
         self.all_chip = Chip(row, '✕ Show everything', self.show_all)
 
     def _build_lists(self):
-        pw = tk.PanedWindow(self, orient='horizontal', bg=LINE, sashwidth=3,
-                            bd=0, sashrelief='flat')
-        pw.pack(fill='both', expand=True)
+        pw = tk.PanedWindow(self.split, orient='horizontal', bg=LINE,
+                            sashwidth=3, bd=0, sashrelief='flat')
+        self.split.add(pw, minsize=120, stretch='always')
         self.panes = pw
         self.lists, self.titles, self.subs, self.sort_chips = {}, {}, {}, {}
         for kind, title, w in (('kit', 'Kits', 300),
@@ -604,19 +647,19 @@ class BrowserView(tk.Frame):
                    stretch='never' if kind == 'kit' else 'always')
 
     def _build_card(self):
-        card = tk.Frame(self, bg=CARD, height=228)
-        card.pack(side='bottom', fill='x')
+        card = tk.Frame(self.split, bg=CARD, height=CARD_H)
         card.pack_propagate(False)
-        tk.Frame(self, bg=LINE, height=1).pack(side='bottom', fill='x')
+        self.split.add(card, minsize=150, height=CARD_H, stretch='never')
         left = tk.Frame(card, bg=CARD)
-        left.place(relx=0, y=8, relwidth=0.5, relheight=1, height=-16)
+        left.place(relx=0, y=8, relwidth=0.46, relheight=1, height=-16)
         self.map_title = tk.Label(left, bg=CARD, fg=TEXT, font=F_HEAD,
                                   anchor='w')
         self.map_title.pack(fill='x', padx=12)
         self.map = KitMap(left, self)
         self.map.pack(fill='both', expand=True, padx=(10, 6), pady=(4, 0))
         self.detail = tk.Frame(card, bg=CARD)
-        self.detail.place(relx=0.5, y=8, relwidth=0.5, relheight=1, height=-16)
+        self.detail.place(relx=0.46, y=8, relwidth=0.54, relheight=1,
+                          height=-16)
 
     # ---- the bank changed ----------------------------------------------
     def refresh(self):
@@ -653,6 +696,7 @@ class BrowserView(tk.Frame):
 
     def _forget(self):
         self.focus = self.scope_inst = self.scope_sample = None
+        self.slot = None
         for l in self.lists.values():
             l.sel, l.cursor, l.anchor = set(), None, None
 
@@ -665,12 +709,26 @@ class BrowserView(tk.Frame):
             self.focus = None
         if self.scope_sample and not has(self.scope_sample):
             self.scope_sample = None
+        self.slot = self._same_layer()
+
+    def _same_layer(self):
+        """The picked layer in the bank as it is now, None when it went."""
+        spot, f = self._layer_spot(), self.focus
+        if spot is None or f is None or not self.br.has('inst', spot[0]):
+            return None
+        num = f[1] + (F.SAMPLE_USER_BASE if f[0] == 'sample' else 0)
+        for z in self.br.inst(spot[0]).zones:
+            nth = spot[2] - z.first
+            if z.osc == spot[1] and 0 <= nth < len(z.samples) and \
+                    z.samples[nth] == num:
+                return spot[0], z, nth
+        return None
 
     def _has(self, key):
         return key[0] == 'fsample' or self.br.has(*key)
 
     # ---- picking -------------------------------------------------------
-    def picked(self, kind, key, quiet=False, reveal=False):
+    def picked(self, kind, key, quiet=False, reveal=False, slot=None):
         """*key* was clicked in the *kind* list. Lists to its right narrow
         to it, lists to its left light up what uses it; its own list never
         moves under the pointer."""
@@ -681,7 +739,7 @@ class BrowserView(tk.Frame):
             l.sel, l.cursor, l.anchor = {key}, key, key
         if key not in l.sel:                    # Cmd-click took it away
             key = next(iter(l.picked()), None)
-        self.focus = key
+        self.focus, self.slot = key, slot
         app.focus_area = 'lib:' + kind
         if key is None:
             return self.fill()
@@ -704,6 +762,11 @@ class BrowserView(tk.Frame):
             app.set_kit(raw)
         elif typ == 'inst':
             app.set_inst(raw)
+        if typ in ('inst', 'finst'):    # the card shows its place in the kit
+            pads = br.pads_of(app.kit_idx, F.INST_USER_BASE + raw if
+                              typ == 'inst' else raw)
+            if pads and app.pad_idx not in pads:
+                app.select_pad_silent(pads[0])
         elif typ == 'sample':
             app.sample_idx = raw
         self._seen = (app.kit_idx, app.inst_idx, app.sample_idx)
@@ -1022,7 +1085,8 @@ class BrowserView(tk.Frame):
             c.create_text(x, y + 15, anchor='w', text=fit(
                 c, kit.name, F_BOLD, w - 76), fill=ink, font=F_BOLD)
             # one block per place on the kit, coloured by drum
-            cw = min(16, (w - 2 * x) / 15.0)
+            lev = 66 if w > 200 else 0
+            cw = min(16, (w - 2 * x - lev - 6 * bool(lev)) / 15.0)
             have = {p: t for p, _n, t in kit.pads}
             for p in range(15):
                 x0 = x + p * cw
@@ -1030,7 +1094,25 @@ class BrowserView(tk.Frame):
                 c.create_rectangle(x0, y + 30, x0 + cw - 3, y + 42,
                                    fill=mix(col, bg, 0.6) if faint else col,
                                    outline='')
+            if lev:
+                self.lists['kit'].v.bar(
+                    self._level('kit', ('kit', k)), w - 12 - lev, y + 27,
+                    w - 12, y + 45, DIM, bg, 'Level %s')
         return {'kind': 'item', 'key': ('kit', k), 'h': h, 'draw': draw}
+
+    def _level(self, kind, key):
+        """The Level of a listed item; of everything picked when it is one
+        of several."""
+        make = {'kit': lambda i: QP.kit_params(self.app, i)[0][0],
+                'inst': lambda i: QP.inst_params(self.app, i)[0]}[kind]
+        return together([make(raw) for raw in self._group(kind, key)])
+
+    def _group(self, kind, key):
+        """Numbers of everything picked together with *key*, it first."""
+        l = self.lists[LIST_OF[kind]]
+        raws = [raw for k, raw in l.picked() if k == kind] \
+            if key in l.sel and len(l.sel) > 1 else []
+        return [key[1]] + [raw for raw in raws if raw != key[1]]
 
     def _sorted_insts(self, ids):
         br, how = self.br, self.sort['inst']
@@ -1112,7 +1194,9 @@ class BrowserView(tk.Frame):
             if faint:
                 col = mix(col, bg, 0.6)
             c.create_rectangle(8, y + 7, 12, y + h - 7, fill=col, outline='')
-            strip = min(150, int(w * 0.34)) if w > 280 else 0
+            lev = 66 if w > 260 else 0
+            right = w - 28 - lev - 8 * bool(lev)
+            strip = min(150, int(w * 0.3)) if w > 340 else 0
             it = br.inst(raw) if kind == 'inst' else None
             if it is not None:
                 name = it.name
@@ -1124,14 +1208,18 @@ class BrowserView(tk.Frame):
             else:
                 name = br.bank.inst_label(raw)
                 sub = 'built into the MPS-10  ·  ' + self._where(raw, k)
-            tw = w - 22 - strip - 34
+            tw = right - strip - 26
             c.create_text(20, y + 15, anchor='w', fill=ink, font=F_BOLD,
                           text=fit(c, name, F_BOLD, tw))
             c.create_text(20, y + 32, anchor='w', fill=dim, font=F_SUB,
                           text=fit(c, sub, F_SUB, tw))
             if strip and it is not None and it.zones:
-                draw_zones(c, it.zones, w - 28 - strip, y + 12, w - 28,
+                draw_zones(c, it.zones, right - strip, y + 12, right,
                            y + h - 12, col, bg)
+            if lev and it is not None:
+                self.lists['inst'].v.bar(
+                    self._level('inst', key), w - 28 - lev, y + 14, w - 28,
+                    y + 32, col, bg, 'Level %s')
         return {'kind': 'item', 'key': key, 'h': 46, 'draw': draw}
 
     def _warn(self, c, item, w, y):
@@ -1153,13 +1241,14 @@ class BrowserView(tk.Frame):
             good = set(ids)
             body = []
             for z in it.zones:
+                spot = (sc[1], it.zones, z)
                 for j, n in enumerate(z.samples):
                     si = n - F.SAMPLE_USER_BASE
                     if n < F.SAMPLE_USER_BASE or si not in here:
                         if n and not self.filtering():
-                            body.append(self._fsample_row(n, z))
+                            body.append(self._fsample_row(n, spot, j))
                     elif si in good:
-                        body.append(self._sample_row(si, z, j))
+                        body.append(self._sample_row(si, spot, j))
             key = ('sample', 'scope')
             on = self._is_open(key, True)
             rows.append(self._head(
@@ -1213,8 +1302,11 @@ class BrowserView(tk.Frame):
                 rows += [self._sample_row(i, indent=14) for i in group]
         return rows
 
-    def _sample_row(self, si, zone=None, nth=0, indent=0):
+    def _sample_row(self, si, spot=None, nth=0, indent=0):
+        """*spot* = (instrument, its zones, zone) when it is listed as a
+        layer: then the row has that layer's values too."""
         br = self.br
+        zone = spot and spot[2]
 
         def draw(c, y, w, h, bg, faint):
             s = br.sample(si)
@@ -1234,26 +1326,58 @@ class BrowserView(tk.Frame):
             elif not s.users:
                 sub += '  ·  not used'
             self._warn(c, s, w, y + h / 2)
+            right = w - 26
+            if spot:
+                right = self._layer_values(w, y, spot, nth, col, bg) - 6
             c.create_text(x, y + 13, anchor='w', fill=TEXT, font=F_NAME,
-                          text=fit(c, s.name, F_NAME, w - x - 26))
+                          text=fit(c, s.name, F_NAME, right - x))
             c.create_text(x, y + 29, anchor='w', fill=DIM, font=F_SUB,
-                          text=fit(c, sub, F_SUB, w - x - 26))
+                          text=fit(c, sub, F_SUB, right - x))
         # the same sample can sit in several layers: one key, several rows
-        return {'kind': 'item', 'key': ('sample', si), 'h': 42, 'draw': draw}
+        return {'kind': 'item', 'key': ('sample', si), 'h': 42, 'draw': draw,
+                'slot': spot and (spot[0], zone, nth)}
 
-    def _fsample_row(self, num, zone):
+    def _layer_values(self, w, y, spot, nth, col, bg):
+        """From velocity, level, swap and remove at the right end of a
+        layer's row, as many as fit. Returns where they start."""
+        v = self.lists['sample'].v
+        ii, zs, z = spot
+        slot = (ii, z, nth)
+        x = w - 26
+        if w > 420:
+            v.action('✕', lambda: self.remove_layer(slot), x - 20, y + 12,
+                     x, y + 30, fg=DIM)
+            v.action('⇄', lambda: self.swap_sample(slot), x - 43, y + 12,
+                     x - 23, y + 30, fg=DIM)
+            x -= 48
+        if w > 230:
+            v.bar(QP.layer_params(self.app, ii, z.osc, z.first + nth)[0],
+                  x - 64, y + 12, x, y + 30, col, bg, 'Level %s')
+            x -= 69
+        if w > 330:
+            start = QP.from_param(self.app, ii, zs, z) if nth == 0 else None
+            if start is not None:
+                v.box(start, x - 60, y + 12, x, y + 30, 'from %s')
+            x -= 62
+        return x
+
+    def _fsample_row(self, num, spot, nth):
         name = 'Built-in sample %d' % num if num < F.SAMPLE_USER_BASE else \
             'Deleted sample %d' % (num - F.SAMPLE_USER_BASE)
+
+        zone = spot[2]
 
         def draw(c, y, w, h, bg, faint):
             c.create_rectangle(8, y + 6, 12, y + h - 6, fill=FAINT,
                                outline='')
+            tw = self._layer_values(w, y, spot, nth, FAINT, bg) - 96
             c.create_text(90, y + 13, anchor='w', fill=DIM, font=F_NAME,
-                          text=fit(c, name, F_NAME, w - 100))
+                          text=fit(c, name, F_NAME, tw))
             c.create_text(90, y + 29, anchor='w', fill=FAINT, font=F_SUB,
-                          text='velocity %d-%d' % (zone.lo, zone.hi))
+                          text=fit(c, 'velocity %d-%d' % (zone.lo, zone.hi),
+                                   F_SUB, tw))
         return {'kind': 'item', 'key': ('fsample', num), 'h': 42,
-                'draw': draw}
+                'draw': draw, 'slot': (spot[0], zone, nth)}
 
     def _wave(self, c, s, x0, y0, x1, y1, color):
         """A small waveform, read from the WAV the first time it shows."""
@@ -1327,143 +1451,197 @@ class BrowserView(tk.Frame):
         return '%d %ss' % (len(keys), 'sample' if keys[0][0] == 'sample'
                            else 'instrument')
 
+    def redraw(self):
+        """Every place that can show a value that is being dragged."""
+        for l in self.lists.values():
+            l.redraw()
+        self.map.draw()
+        for w in (self.grid, self.bar):
+            if w is not None and w.winfo_exists():
+                w.draw()
+
     def _fill_detail(self):
         app, br, d = self.app, self.br, self.detail
+        if br is not None and br.has('kit', app.kit_idx):
+            self.map_title.configure(text='%s: what plays where' %
+                                     br.kit(app.kit_idx).name)
         t = self._typing
         if t is not None and t[0] == self.focus and not self._saving and \
                 br is not None and t[2]():
+            if self.grid is not None and self.grid.winfo_exists():
+                self.grid.draw()
             return                      # do not pull the box away mid-word
         self._typing = None
+        what = (self.focus, self._layer_spot())
+        top_at = self.grid.yview()[0] if self.grid is not None and \
+            self.grid.winfo_exists() and self._card_of == what else 0
+        self._card_of = what
         for w in d.winfo_children():
             w.destroy()
-        self.name_entry = None
+        self.name_entry = self.grid = self.bar = None
         if br is None:
             return
-        if br.has('kit', app.kit_idx):
-            self.map_title.configure(text='%s: what plays where' %
-                                     br.kit(app.kit_idx).name)
         f = self.focus
-        if f is None or f[0] == 'fsample':
+        if f is None or f[0] == 'fsample' and self.slot is None:
             tk.Label(d, bg=CARD, fg=DIM, font=F_NAME, justify='left',
                      anchor='nw', wraplength=480, text=(
-                         'Pick a kit to see its instruments and samples, or '
-                         'a sample to see which instruments and kits use '
-                         'it.\n\nDrag an instrument or a sample onto a place '
-                         'on the left to play it there.')).pack(
+                         'Pick a kit, an instrument or a sample to see and '
+                         'change all its settings here.\n\nDrag any bar '
+                         'sideways to change it, or click it to type a '
+                         'number. Drag an instrument or a sample onto a '
+                         'place on the left to play it there, or a sample '
+                         'onto an instrument to add it as a layer.')).pack(
                              fill='both', padx=14, pady=4)
             return
         kind, raw = f
-        many = len(self.lists[LIST_OF[kind]].sel)
+        raws = self._group(kind, f)
+        many = len(raws)
         top = tk.Frame(d, bg=CARD)
         top.pack(fill='x', padx=14)
-        if kind == 'finst' or many > 1:
-            text = self.name(f) if many <= 1 else '%s picked' % plural(
-                many, {'kit': 'kit', 'sample': 'sample'}.get(
-                    kind, 'instrument'))
-            tk.Label(top, text=text, bg=CARD, fg=TEXT, font=F_BIG,
-                     anchor='w').pack(side='left')
-            if many > 1:
-                self._buttons(d, f, many)
-                return
+        if kind in KINDS and many == 1:
+            self.name_entry = self._field(top, kind, raw, 'name', F_BIG, 20)
         else:
-            self.name_entry = self._field(top, kind, raw, 'name', F_BIG, 24)
-        tk.Label(top, text={'finst': 'built-in instrument', 'kit': 'kit %d' % (
-            raw + 1), 'inst': 'instrument %d' % raw,
-            'sample': 'sample %d' % raw}[kind], bg=CARD, fg=FAINT,
-            font=F_SUB).pack(side='right')
-        getattr(self, '_detail_' + kind)(d, raw)
-        if kind != 'finst':
-            for p in br.item(kind, raw).problems[:1]:
-                tk.Label(d, text='!  ' + p, bg=CARD, fg=ALERT, font=F_SUB,
-                         anchor='w').pack(fill='x', padx=14)
-        self._buttons(d, f, 1)
+            tk.Label(top, bg=CARD, fg=TEXT, font=F_BIG, anchor='w',
+                     text=self.name(f) if many == 1 else '%s picked' % plural(
+                         many, 'instrument' if kind == 'inst' else kind)
+                     ).pack(side='left', padx=(0, 14))
+        bad = br.item(kind, raw).problems[:1] if kind in KINDS and \
+            many == 1 else ()
+        self._line(top, '!  ' + bad[0] if bad else
+                   'A change here goes to all of them.' if many > 1 else
+                   getattr(self, '_about_' + kind)(raw),
+                   side='left', color=ALERT if bad else DIM)
+        self._buttons(d, f, raws)
+        if many == 1 and kind == 'inst' and br.inst(raw).zones:
+            self.bar = ZoneBar(d, self, raw)
+        elif many == 1 and kind == 'sample':
+            self.bar = WaveBar(d, self, raw)
+        if self.bar is not None:
+            self.bar.pack(fill='x', padx=14, pady=(7, 3))
+        sections = getattr(self, '_values_' + kind)(raws)
+        self.grid = ValueGrid(d, self, sections)
+        self.grid.pack(fill='both', expand=True, padx=(14, 6), pady=(5, 4))
+        self.grid.draw()
+        if top_at:
+            self.grid.yview_moveto(top_at)
 
-    def _detail_kit(self, d, k):
+    def _layer_spot(self):
+        """(instrument, oscillator, block) of the layer the card shows."""
+        if self.slot is None:
+            return None
+        ii, z, nth = self.slot
+        return ii, z.osc, z.first + nth
+
+    @staticmethod
+    def _shared(lists):
+        """The values several items all have, each edited for all."""
+        if len(lists) == 1:
+            return lists[0]
+        by = [{p.label: p for p in ps} for ps in lists]
+        return [together([m[p.label] for m in by]) for p in lists[0]
+                if all(p.label in m for m in by)]
+
+    # what the card says about one item
+    def _about_kit(self, k):
         br, kit = self.br, self.br.kit(k)
-        row = self._row(d)
-        self._field(row, 'kit', k, 'level', label='Level')
         sams = br.samples_of_kit(k)
-        self._line(d, '%s on %s, %s (%s)' % (
-            plural(len({n for _p, n, _t in kit.pads}), 'instrument'),
-            plural(len(kit.pads), 'place'), plural(len(sams), 'sample'),
-            BR.size_text(br.size(sams))))
+        text = 'kit %d  ·  %s, %s (%s)' % (
+            k + 1, plural(len({n for _p, n, _t in kit.pads}), 'instrument'),
+            plural(len(sams), 'sample'), BR.size_text(br.size(sams)))
         have = {t for _p, _n, t in kit.pads}
         gone = [TYPE_NAME[t].lower() for t in ('kick', 'snare', 'hat', 'tom',
                                                'cymbal') if t not in have]
         if kit.pads and gone:
-            self._line(d, 'No %s in it.' % ' or '.join(
-                [', '.join(gone[:-1]), gone[-1]] if len(gone) > 1 else gone))
+            text += '  ·  no ' + ' or '.join(
+                [', '.join(gone[:-1]), gone[-1]] if len(gone) > 1 else gone)
+        return text
 
-    def _detail_inst(self, d, ii):
-        it = self.br.inst(ii)
-        row = self._row(d)
-        self._field(row, 'inst', ii, 'level', label='Level')
-        self._field(row, 'inst', ii, 'transpose', label='Transpose')
-        kits = self.br.kits_of_inst(it.num)
-        self._line(row, 'In ' + ', '.join(self.br.kit(k).name
-                                          for k in kits[:3]) +
-                   (' and %d more' % (len(kits) - 3) if len(kits) > 3 else '')
-                   if kits else 'Not in any kit', side='left')
-        c = tk.Canvas(d, bg=CARD, height=64, highlightthickness=0,
-                      cursor='hand2')
-        c.pack(fill='x', padx=14, pady=(6, 2))
-        col = TYPE_COLOR[it.type]
+    def _in_kits(self, num):
+        kits = self.br.kits_of_inst(num)
+        return 'in ' + ', '.join(self.br.kit(k).name for k in kits[:3]) + (
+            ' and %d more' % (len(kits) - 3) if len(kits) > 3 else '') \
+            if kits else 'not in any kit'
 
-        def draw(e=None):
-            c.delete('all')
-            w = c.winfo_width()
-            if it.zones:
-                draw_zones(c, it.zones, 0, 0, w, 48, col, CARD)
-            c.create_text(0, 64, anchor='sw', text='soft', fill=FAINT,
-                          font=F_SUB)
-            c.create_text(w / 2, 64, anchor='s', fill=FAINT, font=F_SUB,
-                          text='click to hear that velocity')
-            c.create_text(w, 64, anchor='se', text='hard', fill=FAINT,
-                          font=F_SUB)
-        c.bind('<Configure>', draw)
-        c.bind('<Button-1>', lambda e: self.play(('inst', ii), clamp(
-            int(1 + 127.0 * e.x / max(1, c.winfo_width())), 1, 127)))
-        self.zone_canvas = c
+    def _about_inst(self, ii):
+        return 'instrument %d  ·  %s' % (ii, self._in_kits(
+            self.br.inst(ii).num))
 
-    def _detail_finst(self, d, num):
-        self._line(d, 'This sound lives inside the MPS-10, so it cannot be '
-                      'heard or changed here.')
-        self._line(d, 'In ' + ', '.join(self.br.kit(k).name for k in
-                                        self.br.kits_of_inst(num)[:6]))
+    def _about_finst(self, num):
+        return 'built in, plays only on the MPS-10  ·  ' \
+            + self._in_kits(num)
 
-    def _detail_sample(self, d, si):
+    def _about_fsample(self, num):
+        return 'not a sample of this bank'
+
+    def _about_sample(self, si):
         s = self.br.sample(si)
-        row = self._row(d)
-        self._field(row, 'sample', si, 'bpm', label='BPM')
         names = [self.br.inst(i).name for i in s.users]
-        self._line(row, '%.2f s, %s  ·  %s' % (
-            s.secs, BR.size_text(s.bytes), 'used by ' + ', '.join(names[:3]) +
-            (' and %d more' % (len(names) - 3) if len(names) > 3 else '')
-            if names else 'not used by any instrument'), side='left')
-        c = tk.Canvas(d, bg=BG, height=62, highlightthickness=0,
-                      cursor='hand2')
-        c.pack(fill='x', padx=14, pady=(6, 2))
+        return 'sample %d  ·  %.2f s, %s  ·  %s' % (
+            si, s.secs, BR.size_text(s.bytes), 'used by ' +
+            ', '.join(names[:3]) + (' and %d more' % (len(names) - 3)
+                                    if len(names) > 3 else '')
+            if names else 'not used by any instrument')
 
-        def draw(e=None):
-            c.delete('all')
-            self._wave(c, s, 4, 4, max(20, c.winfo_width() - 4), 58,
-                       TYPE_COLOR[s.type])
-        c.bind('<Configure>', draw)
-        c.bind('<<Peaks>>', draw)
-        c.bind('<Button-1>', lambda e: self.play(('sample', si)))
+    # its values
+    def _values_kit(self, raws):
+        got = [QP.kit_params(self.app, k) for k in raws]
+        return [('Kit', self._shared([g[0] for g in got]), 92),
+                ('Effects', self._shared([g[1] for g in got]), 78, 3)]
 
-    def _row(self, d):
-        row = tk.Frame(d, bg=CARD)
-        row.pack(fill='x', padx=14, pady=(6, 0))
-        return row
+    def _values_inst(self, raws):
+        out = [('Instrument, in every kit that has it' if len(raws) == 1 else
+                'Instruments', self._shared([
+                    QP.inst_params(self.app, i) for i in raws]), 88)]
+        return out + self._values_place([F.INST_USER_BASE + i for i in raws])
 
-    def _line(self, d, text, side=None):
-        lab = tk.Label(d, text=text, bg=CARD, fg=DIM, font=F_SUB, anchor='w',
-                       justify='left')
-        if side:
-            lab.pack(side=side)
-        else:
-            lab.pack(fill='x', padx=14, pady=(4, 0))
+    def _values_finst(self, raws):
+        return self._values_place(raws)
+
+    def _values_place(self, nums):
+        """What the open kit does with these instruments, or where in it an
+        instrument could go."""
+        app, br = self.app, self.br
+        k = app.kit_idx
+        if not br.has('kit', k):
+            return []
+        kit = br.kit(k)
+        pads = [p for n in nums for p in br.pads_of(k, n)]
+        if len(nums) == 1 and app.pad_idx in pads:
+            pads = [app.pad_idx]        # one place at a time
+        if pads:
+            return [('On %s in %s only' % (', '.join(
+                PAD_NAMES[p] for p in sorted(pads)), kit.name), self._shared(
+                    [QP.place_params(app, k, p) for p in pads]), 88)]
+        if len(nums) > 1:
+            return []
+        have = {p for p, _n, _t in kit.pads}
+        return [('Not in %s yet. Put it on (grey = replaces what is there):' %
+                 kit.name, [(PAD_NAMES[p], lambda p=p: app.set_pad_inst(
+                     p, nums[0]), FAINT if p in have else TEXT)
+                     for p in range(15)], 44)]
+
+    def _values_layer(self):
+        if self.slot is None:
+            return []
+        ii, z, nth = self.slot
+        ps = QP.layer_params(self.app, ii, z.osc, z.first + nth)
+        start = QP.from_param(self.app, ii, self.br.inst(ii).zones, z)
+        return [('As a layer of %s, velocity %d-%d' % (
+            self.br.inst(ii).name, z.lo, z.hi),
+            ([start] if start else []) + ps, 88)]
+
+    def _values_sample(self, raws):
+        return (self._values_layer() if len(raws) == 1 else []) + [
+            ('Sample, everywhere it is used' if len(raws) == 1 else 'Samples',
+             self._shared([QP.sample_params(self.app, i) for i in raws]), 88)]
+
+    def _values_fsample(self, raws):
+        return self._values_layer()
+
+    def _line(self, d, text, side='top', color=DIM):
+        lab = tk.Label(d, text=text, bg=CARD, fg=color, font=F_SUB,
+                       anchor='w', justify='left')
+        lab.pack(side=side)
         return lab
 
     BUF = {'kit': 'kit', 'inst': 'instrument', 'sample': 'sample'}
@@ -1535,29 +1713,32 @@ class BrowserView(tk.Frame):
             self._typing[1]()
             self._typing = None
 
-    def _buttons(self, d, f, many):
+    def _buttons(self, d, f, raws):
         kind, raw = f
         row = tk.Frame(d, bg=CARD)
         row.pack(side='bottom', fill='x', padx=14)
-        keys = self.lists[LIST_OF[kind]].picked() or [f]
-        if kind in ('inst', 'sample') and many == 1:
-            Chip(row, '▶ Play', lambda: self.play(f)).pack(side='left',
-                                                          padx=(0, 5))
+        keys = [(kind, r) for r in raws]
+        one = len(raws) == 1
+
+        def chip(text, fn):
+            c = Chip(row, text, fn)
+            c.pack(side='left', padx=(0, 5))
+            return c
+        if kind in ('inst', 'sample') and one:
+            chip('▶ Play', lambda: self.play(f))
         if kind == 'sample':
-            if many == 1:
-                Chip(row, 'Waveform', lambda: WaveEditor(
-                    self.app, raw)).pack(side='left', padx=(0, 5))
-            Chip(row, 'New instrument from %s' % ('it' if many == 1 else
-                                                  'them'),
-                 lambda: self.new_inst(keys)).pack(side='left', padx=(0, 5))
-        if many == 1:
-            Chip(row, {'kit': 'Full kit editor', 'sample': 'All settings'}.get(
-                kind, 'Edit layers'), lambda: self.open_full(f)).pack(
-                    side='left', padx=(0, 5)) if kind != 'finst' else None
-        if kind != 'finst':
-            more = Chip(row, 'More ▾', lambda: None)
+            if one:
+                chip('Waveform', lambda: WaveEditor(self.app, raw))
+            for lab, how, arg in (('Normalize', 'normalize', None),
+                                  ('Fade in', 'fade_in', 10),
+                                  ('Fade out', 'fade_out', 100)):
+                chip(lab, lambda h=how, a=arg: self.app.wav_edit(raws, h, a))
+            chip('New instrument', lambda: self.new_inst(keys))
+        if one and kind in KINDS:
+            chip('Full editor', lambda: self.open_full(f))
+        if kind in KINDS:
+            more = chip('More ▾', lambda: None)
             more.command = lambda: self.menu(keys, at=more)
-            more.pack(side='left')
 
     # ---- actions -------------------------------------------------------
     def play(self, key, velocity=None):
@@ -1611,17 +1792,45 @@ class BrowserView(tk.Frame):
                  pady=3).pack()
         return w
 
+    def _target(self, keys, xr, yr):
+        """The list row that takes samples dropped at xr, yr: a layer gets
+        another sample, an instrument gets new layers."""
+        if xr is None or any(k != 'sample' for k, _r in keys):
+            return None
+        for kind in ('inst', 'sample'):
+            row = self.lists[kind].row_under(xr, yr)
+            if row is not None and row['kind'] == 'item' and (
+                    row['key'][0] == 'inst' if kind == 'inst' else
+                    row.get('slot') and len(keys) == 1):
+                return kind, row
+        return None
+
+    def show_target(self, keys, xr, yr):
+        """Light up where a drop would go."""
+        self.map.hilite(xr, yr)
+        t = self._target(keys, xr, yr) if keys else None
+        for kind in ('inst', 'sample'):
+            self.lists[kind].set_over(t[1] if t and t[0] == kind else None)
+
     def drop(self, keys, xr, yr):
-        """Instruments or samples dropped at screen xr, yr: only the kit map
-        takes them. Several instruments fill places from there on; several
-        samples become one instrument, first = loudest."""
+        """Instruments or samples dropped at screen xr, yr. On the kit map,
+        several instruments fill places from there on and several samples
+        become one instrument, first = loudest."""
         app, m = self.app, self.map
+        t = self._target(keys, xr, yr)
+        if t is not None:
+            if t[0] == 'inst':
+                return self.add_layers(t[1]['key'][1], [r for _k, r in keys])
+            return self.drop_on_layer(keys[0][1], t[1]['slot'])
         x, y = xr - m.winfo_rootx(), yr - m.winfo_rooty()
         p = m.pad_at(x, y)
         if p is None or not (0 <= x <= m.winfo_width() and
                              0 <= y <= m.winfo_height()):
-            return app.flash('Drop it on one of the places at the bottom '
-                             'left to play it there.')
+            return app.flash('Drop it on a place at the bottom left to play '
+                             'it there%s.' % (
+                                 ', on an instrument to add it as a layer, '
+                                 'or on a layer to replace that sample'
+                                 if keys[0][0] == 'sample' else ''))
         app.focus_area = 'pad'
         if keys[0][0] == 'sample':
             raws = [r for k, r in keys if k == 'sample']
@@ -1636,6 +1845,116 @@ class BrowserView(tk.Frame):
         for q, num in zip(range(p, 15), nums):
             app.set_pad_inst(q, num)
         return None
+
+    # layers: slot = (instrument, zone, which take)
+    def _edit_slot(self, slot, label, fn):
+        """fn(layers, layer number, take number) changes the layout."""
+        ii, z, nth = slot
+        return self.app.edit_layout(
+            label, lambda layers, _spare: fn(layers, z.layer, nth), ii,
+            OSC_BASE[z.osc])
+
+    def set_sample(self, slot, num):
+        name = self.br.bank.sample_label(num)
+
+        def fn(layers, li, col):
+            blocks = layers[li]['blocks']
+            blocks[col] = LY.with_sample(blocks[col], num)
+            return '%s now plays at velocity %d-%d' % (
+                name, slot[1].lo, slot[1].hi)
+        self._edit_slot(slot, 'Swap a sample', fn)
+
+    def _choose(self, title, now, fn):
+        Chooser(self.app, title, self.app.sample_choices()[1:], now, fn)
+
+    def swap_sample(self, slot):
+        _ii, z, nth = slot
+        self._choose('Sample for velocity %d-%d' % (z.lo, z.hi),
+                     z.samples[nth], lambda n: self.set_sample(slot, n))
+
+    def add_take(self, slot):
+        """One more round robin: takes play in turn at the same velocity."""
+        def put(num):
+            def fn(layers, li, col):
+                if not LY.add_round_robins(layers, li, [num],
+                                           layers[li]['blocks'][col]):
+                    raise ValueError(FULL)
+                return 'Added as take %d' % len(layers[li]['blocks'])
+            self._edit_slot(slot, 'Add a take', fn)
+        self._choose('Another take for velocity %d-%d' % (
+            slot[1].lo, slot[1].hi), slot[1].samples[slot[2]], put)
+
+    def remove_layer(self, slot):
+        """Take a sample out of an instrument; the sample stays in the
+        bank."""
+        ii, z, nth = slot
+        buf = self.app.bank.buf['instrument']
+        if z.osc == 2 and LY.block_count(LY.load(
+                buf, ii, F.OSC2_BASE)[0]) == 1:
+            self.app.toggle_osc2(ii, False)     # it was all OSC2 had
+            return
+
+        def fn(layers, li, col):
+            LY.remove(layers, [(li, col)])
+            if not layers:
+                raise ValueError('An instrument needs at least one sample. '
+                                 'Swap this one, or delete the instrument.')
+            return 'Taken out of %s. The sample is still in the bank.' % \
+                self.br.inst(ii).name
+        self._edit_slot(slot, 'Remove a layer', fn)
+
+    def drop_on_layer(self, si, slot):
+        """A sample from elsewhere replaces the one there; another layer of
+        the same instrument trades places with it."""
+        num, here = F.SAMPLE_USER_BASE + si, self._layer_spot()
+        ii, z, nth = slot
+        there = (ii, z.osc, z.first + nth)
+        if here is None or here[0] != ii or \
+                self.slot[1].samples[self.slot[2]] != num:
+            return self.set_sample(slot, num)
+        if here == there:
+            return None
+        app = self.app
+        buf, o = app.bank.buf['instrument'], F.record_offset('instrument', ii)
+        a, b = (o + OSC_BASE[osc] + 84 + 16 * blk for _i, osc, blk in (
+            here, there))
+        buf[a:a + 2], buf[b:b + 2] = buf[b:b + 2], buf[a:a + 2]
+        app.bank.mark_dirty('instrument')
+        app.label_next('Trade two layers')
+        self.slot = slot
+        app.after_param_change(None, rebuild=True)
+        app.flash('The two samples traded places')
+        return None
+
+    def add_layers(self, ii, raws):
+        """Samples as new, softest layers of an instrument. They share the
+        range of the layer that was softest; the others stay as they are."""
+        buf, it = self.app.bank.buf['instrument'], self.br.inst(ii)
+        n = len(raws)
+        osc = 2 if BR.is_split(buf, ii) and it.zones and \
+            it.zones[-1].osc == 2 else 1
+        zs = [z for z in it.zones if z.osc == osc]
+        hi = zs[-1].hi if zs else 127
+
+        def fn(layers, spares):
+            if LY.block_count(layers) + n > LY.MAX_BLOCKS:
+                raise ValueError(FULL)
+            if hi < n + 1:
+                raise ValueError('No velocities left below the softest '
+                                 'layer: make it start higher first.')
+            old = layers[-1] if layers else {
+                'rec': bytes(8), 'blocks': [spares[0]]}
+            parts = n + bool(layers)
+            for si in raws:
+                layers.append({'rec': old['rec'], 'blocks': [LY.with_sample(
+                    old['blocks'][0], F.SAMPLE_USER_BASE + si)]})
+            for i, l in enumerate(layers[-parts:]):
+                l['rec'] = bytes((1 + hi * (parts - 1 - i) // parts,)) + \
+                    l['rec'][1:]
+            return 'Added to %s for soft hits, velocity 1-%d. Change "from" ' \
+                'to move it.' % (it.name, hi * n // parts)
+        self.app.edit_layout('Add %s' % plural(n, 'layer'), fn, ii,
+                             OSC_BASE[osc])
 
     def new_inst(self, keys):
         self.app.new_inst_from_samples([r for k, r in keys if k == 'sample'])
@@ -1671,6 +1990,14 @@ class BrowserView(tk.Frame):
         app.focus_area = 'lib:' + kind
         self.sync_library()
         m = Menu(self, tearoff=0)
+        if kind == 'sample' and len(raws) == 1 and self.slot is not None:
+            slot = self.slot
+            for lab, fn in (('Swap this sample...', self.swap_sample),
+                            ('Add another take...', self.add_take),
+                            ('Take it out of %s' % self.br.inst(slot[0]).name,
+                             self.remove_layer)):
+                m.add_command(label=lab, command=lambda fn=fn: fn(slot))
+            m.add_separator()
         m.add_command(label='Open in the full editor',
                       command=lambda: self.open_full(keys[0]))
         if kind == 'inst' and len(raws) == 1:
@@ -1712,10 +2039,10 @@ class BrowserView(tk.Frame):
                 m.add_command(label=item[0], command=item[1], state=state)
         self.popup(m, e, at)
 
-    def popup(self, m, e=None, at=None):
+    def popup(self, m, e=None, at=None, xy=None):
         self._ctx = m
-        x, y = (e.x_root, e.y_root) if e is not None else (
-            at.winfo_rootx(), at.winfo_rooty() + at.winfo_height())
+        x, y = xy or ((e.x_root, e.y_root) if e is not None else (
+            at.winfo_rootx(), at.winfo_rooty() + at.winfo_height()))
         try:
             m.tk_popup(x, y)
         finally:
@@ -1771,13 +2098,10 @@ def draw_zones(c, zones, x0, y0, x1, y1, color, bg):
     """An instrument's velocity ranges from soft (left) to hard (right):
     brighter = harder, split into rows where takes alternate. Oscillators
     that sound at the same time are drawn one above the other."""
-    a = [z for z in zones if z.osc == 1]
-    b = [z for z in zones if z.osc == 2]
-    stacked = any(p.lo <= q.hi and q.lo <= p.hi for p in a for q in b)
-    lanes = [a, b] if stacked else [zones]
+    lanes = BR.lanes(zones)
     lh = (y1 - y0) / float(len(lanes))
     for n, lane in enumerate(lanes):
-        t, h = y0 + n * lh, lh - (2 if stacked else 0)
+        t, h = y0 + n * lh, lh - (2 if len(lanes) > 1 else 0)
         for z in lane:
             xa = x0 + (x1 - x0) * (z.lo - 1) / 127.0
             xb = max(xa + 2, x0 + (x1 - x0) * z.hi / 127.0 - 1)
@@ -1790,3 +2114,140 @@ def draw_zones(c, zones, x0, y0, x1, y1, color, bg):
                 c.create_rectangle(xa, ya, xb, max(ya + 1, yb),
                                    fill=bg if empty else col,
                                    outline=col if empty else '')
+
+
+class DragBar(tk.Canvas):
+    """A picture on the card with edges to drag sideways. handles() gives
+    (x, top, bottom, Param, value for x); a click elsewhere plays."""
+
+    HEIGHT, GRAB = 58, 6
+
+    def __init__(self, parent, view, raw):
+        super().__init__(parent, bg=CARD, height=self.HEIGHT,
+                         highlightthickness=0)
+        self.view, self.app, self.raw = view, view.app, raw
+        self.held = None
+        for seq, fn in (('<Configure>', self.draw), ('<<Peaks>>', self.draw),
+                        ('<Motion>', self._hover),
+                        ('<ButtonPress-1>', self._press),
+                        ('<B1-Motion>', self._motion),
+                        ('<ButtonRelease-1>', self._release)):
+            self.bind(seq, fn)
+
+    def _near(self, e):
+        near = [h for h in self.handles() if abs(h[0] - e.x) <= self.GRAB
+                and h[1] <= e.y <= h[2]]
+        return min(near, key=lambda h: abs(h[0] - e.x)) if near else None
+
+    def _hover(self, e):
+        self.configure(cursor='sb_h_double_arrow' if self._near(e) else
+                       'hand2')
+
+    def _press(self, e):
+        self.view.save_typed()
+        h = self._near(e)
+        if h is None:
+            self.held = None
+            return self.play(e.x)
+        self.held = (h[3], h[4], h[3].get())
+        return None
+
+    def _motion(self, e):
+        if self.held is None:
+            return
+        prm, value, _old = self.held
+        v = clamp(int(round(value(e.x))), prm.lo, prm.hi)
+        if v != prm.get():
+            prm.set(v)
+            self.view.redraw()
+
+    def _release(self, _e):
+        held, self.held = self.held, None
+        if held is None or held[0].get() == held[2]:
+            return
+        self.app.label_next('Change %s of %s' % (held[0].label,
+                                                 held[0].item))
+        self.app.after_param_change(None)
+
+
+class ZoneBar(DragBar):
+    """An instrument's velocity ranges, soft to hard."""
+
+    def __init__(self, parent, view, ii):
+        super().__init__(parent, view, ii)
+        self.it = view.br.inst(ii)
+
+    def handles(self):
+        w, zs = self.winfo_width(), self.it.zones
+        rows = BR.lanes(zs)
+        out = []
+        for n, lane in enumerate(rows):
+            for z in lane:
+                p = QP.from_param(self.app, self.raw, zs, z)
+                if p is not None:
+                    out.append((w * (z.lo - 1) / 127.0,
+                                42.0 * n / len(rows),
+                                42.0 * (n + 1) / len(rows), p,
+                                lambda x: 1 + 127.0 * x / w))
+        return out
+
+    def play(self, x):
+        self.view.play(('inst', self.raw), clamp(
+            int(1 + 127.0 * x / max(1, self.winfo_width())), 1, 127))
+
+    def draw(self, _e=None):
+        self.delete('all')
+        w = self.winfo_width()
+        draw_zones(self, self.it.zones, 0, 0, w, 42, TYPE_COLOR[self.it.type],
+                   CARD)
+        rows = BR.lanes(self.it.zones)
+        for n, lane in enumerate(rows):
+            for z in lane:              # the numbers, where they fit
+                x0, x1 = (w * (v / 127.0) for v in (z.lo - 1, z.hi))
+                text = '%d-%d' % (z.lo, z.hi)
+                if fit(self, text, F_SUB, x1 - x0 - 6) == text:
+                    ink = '#101216' if z.hi > 60 else TEXT
+                    self.create_text((x0 + x1) / 2, 42.0 * (n + 0.5) /
+                                     len(rows), text=text, fill=ink,
+                                     font=F_SUB)
+        for x, anchor, text in ((0, 'sw', 'soft'), (
+                w / 2, 's', 'click to hear that velocity, drag an edge to '
+                'move it'), (w, 'se', 'hard')):
+            self.create_text(x, self.HEIGHT, anchor=anchor, text=text,
+                             fill=FAINT, font=F_SUB)
+
+
+class WaveBar(DragBar):
+    """A sample's waveform with where it starts and loops from."""
+
+    def handles(self):
+        w = float(self.winfo_width())
+        ps = {p.label: p for p in QP.sample_params(self.app, self.raw)}
+        out = []
+        for lab in ('Start', 'Loop from'):
+            p = ps[lab]
+            if p.hi and (lab == 'Start' or ps['Loop'].get()):
+                out.append((w * p.get() / p.hi, 0, self.HEIGHT, p,
+                            lambda x, p=p: p.hi * x / w))
+        return out
+
+    def play(self, _x):
+        self.view.play(('sample', self.raw))
+
+    def draw(self, _e=None):
+        self.delete('all')
+        s, w, h = self.view.br.sample(self.raw), self.winfo_width(), \
+            self.HEIGHT
+        self.create_rectangle(0, 0, w, h, fill=BG, outline='')
+        self.view._wave(self, s, 0, 4, max(20, w), h - 4, TYPE_COLOR[s.type])
+        for x, _a, _b, p, _v in self.handles():
+            x = min(x, w - 2)
+            start = p.label == 'Start'
+            col = TEXT if start else ACCENT
+            if start and x > 0:         # not played
+                self.create_rectangle(0, 0, x, h, fill=BG, outline='',
+                                      stipple='gray50')
+            self.create_line(x, 0, x, h, fill=col)
+            self.create_polygon(x, 0, x + 8, 0, x, 8, fill=col)
+            self.create_text(x + 11, 6, anchor='w', fill=col, font=F_SUB,
+                             text='start' if start else 'loop')

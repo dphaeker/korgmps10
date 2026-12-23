@@ -464,13 +464,31 @@ pads with three lists side by side: **Kits**, **Instruments** and
   hits, samples without a WAV, and kits that play a deleted instrument.
 - **Click** an instrument or sample to hear it, Space to stop or play again.
   Arrow keys move through a list, Left / Right go to the next one.
-- **At the bottom left** is where each instrument sits in the open kit. Drag
-  an instrument or sample there to put it in that place, or drag one place
-  onto another to swap them. Several samples become one instrument, the first
-  one loudest.
-- **At the bottom right** you can rename the picked item and set its level.
-  Click the bar to hear a velocity. **More** (or a right-click) has copy,
-  paste, duplicate, batch rename, delete and the rest of the Tables actions.
+- **Change values where you see them.** Drag a bar sideways, or click it and
+  type (Up / Down step, Tab goes to the next number, Esc cancels). Click a
+  choice to switch or pick it. Right-click a value to set it to its default.
+  Every change is one undo step.
+  - Kits and instruments have their **Level** in the list.
+  - The layers of an instrument have the velocity they start **from**, their
+    **Level**, **⇄** to use another sample and **✕** to take it out (the
+    sample stays in the bank). A right-click can add another take.
+- **Drag a sample** onto a layer to replace that sample, or onto an
+  instrument to add it as a new softest layer. Drag one layer onto another
+  and they trade places.
+- **At the bottom left** is where each instrument sits in the open kit, with
+  its level, pan, choke mode and pitch. Drag an instrument or sample there to
+  put it in that place, or drag one place onto another to swap them. Several
+  samples become one instrument, the first one loudest.
+- **At the bottom right** are the name and all the settings of what you
+  picked: a kit with its effects; an instrument with what the open kit does
+  to it; a sample with its layer. With several picked, a change goes to all
+  of them, and – means they differ. Drag an edge in the big velocity bar to
+  move it, or click the bar to hear that velocity. Drag the start (or loop)
+  line in a waveform. An instrument that is not in the open kit shows a
+  button for each place, so one click puts it there.
+- **More** (or a right-click) has copy, paste, duplicate, batch rename,
+  delete and the rest of the Tables actions. Drag the line above the bottom
+  part to give it more or less room.
 - A double-click opens the item with all its settings in the full editor.
 
 ### Undo and redo

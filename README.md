@@ -42,7 +42,8 @@ directly on the `.dat` files of an "All User Data" export
   round-robin humanize and layer level-matching.** See the guide.
 - **Library view** (View > Library view, Cmd/Ctrl+B): kits, instruments and
   samples as three linked lists, sorted by drum, with one search. Pick a kit
-  to see what is in it, or a sample to see what uses it.
+  to see what is in it, or a sample to see what uses it. Levels, velocity
+  ranges, pan, effects and the rest are right there to drag or type.
 - **Two layouts** (View > Layout): the MPS-10 panel, or a compact one with
   every pad across the top, a larger screen and plain buttons.
 - **Resizable window.** Drag the dividers between the panels; the unit

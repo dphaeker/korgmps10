@@ -71,11 +71,13 @@ def family(name):
 
 class Zone(object):
     """One velocity range of an instrument: lo-hi, the oscillator it is in
-    and the sample numbers that take turns (round robins)."""
-    __slots__ = ('osc', 'lo', 'hi', 'samples')
+    and the sample numbers that take turns (round robins). layer and first
+    say where it is stored: the oscillator's layer record and first block."""
+    __slots__ = ('osc', 'lo', 'hi', 'samples', 'layer', 'first')
 
-    def __init__(self, osc, lo, hi, samples):
+    def __init__(self, osc, lo, hi, samples, layer=0, first=0):
         self.osc, self.lo, self.hi, self.samples = osc, lo, hi, samples
+        self.layer, self.first = layer, first
 
 
 def zones(buf, ii):
@@ -89,6 +91,10 @@ def zones(buf, ii):
             continue
         b = o + base
         layers = A.osc_layers(buf, o, base)
+        at = {}                         # first block -> layer record
+        for row, r in enumerate(F.osc_block_layout(buf, o, base)):
+            if r['velocity_bottom'] and r['cells']:
+                at.setdefault(r['cells'][0][2], row)
         vels, levels = buf[b + 5:b + 8], buf[b + 8:b + 11]
         cur = None
         for v in range(1, 128):
@@ -104,10 +110,81 @@ def zones(buf, ii):
                 _bottom, first, rr = layer
                 sams = [F.get_field(buf, b + 84 + 16 * (first + k), 'u16')
                         for k in range(rr)]
-                cur = (layer, Zone(osc, v, v, sams))
+                cur = (layer, Zone(osc, v, v, sams, at.get(first, 0), first))
                 out.append(cur[1])
     out.sort(key=lambda z: (-z.hi, z.osc))
     return out
+
+
+def stacked(zs):
+    """Do the two oscillators sound at the same time anywhere?"""
+    return any(a.osc != b.osc and a.lo <= b.hi and b.lo <= a.hi
+               for a in zs for b in zs)
+
+
+def lanes(zs):
+    """The zones as rows without overlaps, each loudest first."""
+    if stacked(zs):
+        return [[z for z in zs if z.osc == n] for n in (1, 2)]
+    return [list(zs)]
+
+
+def _below(zs, z):
+    lane = next(l for l in lanes(zs) if z in l)
+    i = lane.index(z)
+    return lane[i + 1] if i + 1 < len(lane) else None
+
+
+def zone_limits(zs, z):
+    """(lowest, highest) velocity zone *z* can start at."""
+    low = _below(zs, z)
+    if low is not None:
+        return low.lo + 1, z.hi
+    return 1, z.hi if z.lo > 1 else 1
+
+
+def _split_points(buf, o):
+    """(hard base, soft base) when one oscillator takes over from the other
+    at one velocity (how an import fits more than 8 samples), else None."""
+    if not buf[o + 27]:
+        return None
+    for hard, soft in ((F.OSC1_BASE, F.OSC2_BASE),
+                       (F.OSC2_BASE, F.OSC1_BASE)):
+        h, s = o + hard, o + soft
+        if buf[h + 4] and buf[s + 4] and \
+                buf[h + 5:h + 8] == buf[s + 5:s + 8] and \
+                buf[h + 7] - buf[h + 6] == 1 and \
+                not any(buf[h + 8:h + 10]) and buf[h + 10] and \
+                buf[s + 9] and not buf[s + 10]:
+            return h, s
+    return None
+
+
+def is_split(buf, ii):
+    return _split_points(buf, F.record_offset('instrument', ii)) \
+        is not None
+
+
+def set_zone_lo(buf, ii, zs, z, v):
+    """Make zone *z* start at velocity *v*; the softer neighbour ends just
+    below. Returns False (nothing changed) when the two oscillators meet
+    there in a way this cannot keep."""
+    o = F.record_offset('instrument', ii)
+    lo, hi = zone_limits(zs, z)
+    v = max(lo, min(hi, v))
+    low = _below(zs, z)
+    base = o + (F.OSC1_BASE if z.osc == 1 else F.OSC2_BASE)
+    if low is not None and low.osc != z.osc:
+        pts = _split_points(buf, o)
+        if pts is None or pts[0] != base:
+            return False
+        for b in pts:
+            buf[b + 6], buf[b + 7] = max(1, v - 1), v
+    buf[base + 20 + 8 * z.layer] = v
+    z.lo = v
+    if low is not None:
+        low.hi = v - 1
+    return True
 
 
 class Inst(object):
