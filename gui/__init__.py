@@ -7,6 +7,7 @@
       dialogs.py       quick INST, batch import, Save to USB, batch rename
       pages/           the LCD screens, one module per mode; MODES registry
       panels.py        library (left) and inspector (bottom) panels
+      browser.py       Library view: kits, instruments, samples as linked lists
       tables.py        Tables window (a TableSpec strategy per tab), compare
       wave_editor.py   waveform editor window
       connected.py     Connected mode window

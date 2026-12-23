@@ -18,7 +18,7 @@ TRACED = (
     'import_folder', 'import_wav', 'new_instrument', 'new_inst_from_wavs',
     'new_inst_from_samples', 'delete_item', 'delete_kits', 'delete_samples',
     # navigation
-    'set_mode', 'set_kit', 'set_inst', 'set_osc', 'goto_page',
+    'set_layout', 'set_mode', 'set_kit', 'set_inst', 'set_osc', 'goto_page',
     # edits
     'copy', 'paste', 'cut_kits', 'set_pad_inst', 'toggle_pad', 'toggle_osc2',
     'undo', 'redo', 'match_levels', 'humanize', 'apply_vel_preset',
