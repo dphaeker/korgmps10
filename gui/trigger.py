@@ -58,12 +58,14 @@ class TriggerWindow(tk.Toplevel):
                           ('Open file...', self.open_file)):
             FlatButton(row, text, cmd, font=(FONT, 9, 'bold')).pack(
                 side='left', padx=(0, 6))
+        self.gated = []             # greyed out until settings are loaded
         self.b_send = FlatButton(row, 'Send to MPS-10', self.send_now,
                                  font=(FONT, 9, 'bold'))
         self.b_send.pack(side='left', padx=(12, 6))
         self.b_save = FlatButton(row, 'Save into bank file...',
                                  self.save_file, font=(FONT, 9, 'bold'))
         self.b_save.pack(side='left', padx=(0, 6))
+        self.gated += [self.b_send, self.b_save]
         row = tk.Frame(self, bg=LCD_BG)
         row.pack(fill='x', **pad)
         self.v_live = tk.BooleanVar(value=True)
@@ -78,6 +80,7 @@ class TriggerWindow(tk.Toplevel):
             fg=LCD_FG, selectcolor='#15171c', activebackground=LCD_BG,
             font=F_LCD_S)
         self.cb_auto.pack(side='left', padx=12)
+        self.inputs = [(self.cb_auto, 'normal')]
 
         grid = tk.Frame(self, bg=LCD_BG)
         grid.pack(fill='x', padx=12, pady=(6, 2))
@@ -95,10 +98,11 @@ class TriggerWindow(tk.Toplevel):
             v = {}
             for c, key in enumerate(('sens', 'thr', 'retrig'), start=1):
                 v[key] = tk.IntVar(value=0)
-                tk.Spinbox(grid, from_=0, to=100, width=5,
-                           textvariable=v[key],
-                           command=lambda p=p, k=key: self._edit(p, k)).grid(
-                               row=r, column=c, sticky='w', padx=4, pady=1)
+                sb = tk.Spinbox(grid, from_=0, to=100, width=5,
+                                textvariable=v[key],
+                                command=lambda p=p, k=key: self._edit(p, k))
+                sb.grid(row=r, column=c, sticky='w', padx=4, pady=1)
+                self.inputs.append((sb, 'normal'))
                 v[key].trace_add('write', lambda *a, p=p, k=key:
                                  self._edit(p, k))
             v['xtalk'] = tk.BooleanVar(value=True)
@@ -113,20 +117,25 @@ class TriggerWindow(tk.Toplevel):
             cb.grid(row=r, column=5, sticky='w', padx=4)
             cb.bind('<<ComboboxSelected>>',
                     lambda e, p=p: self._edit(p, 'curve'))
+            self.inputs.append((cb, 'readonly'))
             hl = self._lbl(grid, '', fg=LCD_CURSOR, font=F_LCD, width=8,
                            anchor='w')
             hl.grid(row=r, column=6, sticky='w', padx=4)
             self.hit_lbl.append(hl)
-            FlatButton(grid, 'Factory', lambda p=p: self.factory(p),
-                       font=(FONT, 8)).grid(row=r, column=7, padx=4)
+            fb = FlatButton(grid, 'Factory', lambda p=p: self.factory(p),
+                            font=(FONT, 8))
+            fb.grid(row=r, column=7, padx=4)
+            self.gated += [xb, fb]
             self.vars.append(v)
         row = tk.Frame(self, bg=LCD_BG)
         row.pack(fill='x', **pad)
-        FlatButton(row, 'Copy pad 1 to pads 2-10',
-                   lambda: self.copy_pad(0, range(1, 10)),
-                   font=(FONT, 9)).pack(side='left', padx=(0, 6))
-        FlatButton(row, 'Most sensitive (all pads)', self.most_sensitive,
-                   font=(FONT, 9)).pack(side='left', padx=(0, 6))
+        for text, cmd in (('Copy pad 1 to pads 2-10',
+                           lambda: self.copy_pad(0, range(1, 10))),
+                          ('Most sensitive (all pads)',
+                           self.most_sensitive)):
+            b = FlatButton(row, text, cmd, font=(FONT, 9))
+            b.pack(side='left', padx=(0, 6))
+            self.gated.append(b)
         self.curve_hint = self._lbl(row, '', anchor='w')
         self.curve_hint.pack(side='left', padx=8)
         self._build_ab()
@@ -163,8 +172,9 @@ class TriggerWindow(tk.Toplevel):
                            font=(FONT, 9, 'bold'))
             b.grid(row=1, column=col + 1, padx=4)
             self.b_side[side] = b
-        FlatButton(box, 'Clear hits', self.ab_clear, font=(FONT, 9)).grid(
-            row=1, column=6, padx=8)
+        b = FlatButton(box, 'Clear hits', self.ab_clear, font=(FONT, 9))
+        b.grid(row=1, column=6, padx=8)
+        self.gated += list(self.b_side.values()) + [b]
         self.ab_stats = {}
         for r, side in enumerate('AB', start=2):
             lb = self._lbl(box, '', fg=LCD_FG, font=F_LCD, bg=LCD_TAB,
@@ -209,6 +219,10 @@ class TriggerWindow(tk.Toplevel):
                 self.v_auto.set(bool(self.rec[T.OFS_AUTO_WRITE]))
         finally:
             self._loading = False
+        for b in self.gated:
+            b.set_enabled(self.rec is not None)
+        for w, on in self.inputs:
+            w.configure(state='disabled' if self.rec is None else on)
         if self.rec is None:
             txt, fg = ('Read the settings from the MPS-10 or open a bank '
                        'first.', WARN)
@@ -304,8 +318,9 @@ class TriggerWindow(tk.Toplevel):
             app.flash('Connect to the MPS-10 first (Device > Connected '
                       'mode).')
             return False
-        app._midi_want_util = True
-        app.midi.request_utility()
+        app._midi_want_util = app._midi_try(app.midi.request_utility)
+        if not app._midi_want_util:
+            return False
         self.status.configure(text='Asking the MPS-10...', fg=LCD_DIM)
         return True
 
@@ -323,7 +338,8 @@ class TriggerWindow(tk.Toplevel):
         if not app.midi_ready():
             app.flash('Not connected to the MPS-10.')
             return False
-        app.midi.send_utility(bytes(self.rec))
+        if not app._midi_try(app.midi.send_utility, bytes(self.rec)):
+            return False
         self.unsaved = False
         L.log('Pad trigger: sent to the MPS-10')
         self.refresh()
@@ -349,6 +365,12 @@ class TriggerWindow(tk.Toplevel):
         bank = self.app.bank
         if bank is None:
             return self.open_file()
+        if not os.path.exists(T.global_path(bank.path)):
+            messagebox.showinfo(
+                'Pad trigger', 'This bank has no user_global.dat, the file '
+                'with these settings. Read them from the MPS-10, or use '
+                'Open file... to take them from another bank.', parent=self)
+            return False
         return self.open_path(bank.path)
 
     def open_file(self):

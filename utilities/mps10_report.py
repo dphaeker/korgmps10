@@ -444,7 +444,15 @@ def main(argv):
     if not argv or argv[0] in ('-h', '--help'):
         print(__doc__)
         return 0
-    if argv[0] == 'diff' and len(argv) == 3:
+    folders = [a for a in argv if a != 'diff' and not a.startswith('--')]
+    if len(folders) != (2 if argv[0] == 'diff' else 1):
+        print(__doc__)
+        return 2
+    for d in folders:
+        if not os.path.isdir(d):
+            print('No such folder: %s' % d)
+            return 2
+    if argv[0] == 'diff':
         print(diff(argv[1], argv[2]))
         return 0
     print(report(argv[0], full='--full' in argv))

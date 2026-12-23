@@ -173,7 +173,7 @@ class QuickInstDialog(_Dialog):
         app, bank = self.app, self.app.bank
         p = self.plan()
         if not p.used:
-            return
+            return self.status.configure(text='Add at least one WAV first.')
         report = []
         try:
             icat = MI.ensure_category(bank, 'instcategory', self.cat.get())
@@ -365,21 +365,28 @@ class BatchImportDialog(_Dialog):
         app, bank = self.app, self.app.bank
         chosen = self.chosen()
         if not chosen:
-            return
-        self.ok_btn.enabled = False
-        self.ok_btn.draw()
+            return self.status.configure(
+                text='Tick at least one INST to import.' if self.rows else
+                'Choose a folder with WAVs in it first.')
+        self.ok_btn.set_enabled(False)
         report, made, cache, made_plans = [], [], {}, []
+        skipped = []
         err = None
         try:
             icat = MI.ensure_category(bank, 'instcategory', self.cat.get())
             scat = MI.ensure_category(bank, 'samplecategory', self.cat.get())
             for n, r in enumerate(chosen):
                 p = r['plan']
-                p.name = MI.short_name(r['name'].get() or p.name)
+                p.name = MI.short_name(r['name'].get().strip() or p.name)
                 self.status.configure(text='Importing %d of %d: %s'
                                       % (n + 1, len(chosen), p.name))
                 self.update()
-                ii = MI.apply_plan(bank, p, icat, scat, cache, report)
+                try:
+                    ii = MI.apply_plan(bank, p, icat, scat, cache, report)
+                except MI.BadWav as e:      # the others can still go in
+                    skipped.append('Skipped %s: %s' % (
+                        p.name, str(e).splitlines()[0]))
+                    continue
                 made.append((ii, p.source))
                 made_plans.append((ii, p))
             if self.balance.get() and made:
@@ -420,13 +427,17 @@ class BatchImportDialog(_Dialog):
         msg += ('.\n\nNothing is written to the bank yet: use WRITE, or Save '
                 'copy to try it on the MPS-10 first. Revert undoes the '
                 'import.')
+        if skipped:
+            msg = '%s%s\n\n%s' % ('\n'.join(skipped[:8]), (
+                '\n... and %d more' % (len(skipped) - 8))
+                if len(skipped) > 8 else '', msg)
         if err:
             msg = 'Stopped: %s\n\n%s' % (err, msg)
         if report:
             msg += '\n\n' + '\n'.join(report[:8])
             if len(report) > 8:
                 msg += '\n... and %d more' % (len(report) - 8)
-        (messagebox.showwarning if err else messagebox.showinfo)(
+        (messagebox.showwarning if err or skipped else messagebox.showinfo)(
             'Import folder', msg, parent=app)
 
 
@@ -503,8 +514,15 @@ class UsbExportDialog(_Dialog):
         if not root:
             self.info.configure(text='Choose the flash drive.')
             self.warn.configure(text='')
+            self.ok_btn.set_enabled(False)
             return None
-        p = U.plan(self.app.bank, root, self.name.get())
+        try:
+            p = U.plan(self.app.bank, root, self.name.get())
+        except OSError as e:                # the bank's own drive is gone
+            self.info.configure(text='')
+            self.warn.configure(text='Could not read the bank: %s' % e)
+            self.ok_btn.set_enabled(False)
+            return None
         text = ('Will write:  %s\n%d files (%d WAVs), %s.  Free on the '
                 'drive: %s' % (p['dest'] or '(name needed)', p['files'],
                                p['wavs'], U.human(p['bytes']),
@@ -516,6 +534,8 @@ class UsbExportDialog(_Dialog):
             text += '\nAlready on the drive: %s' % ', '.join(banks[:8])
         self.info.configure(text=text)
         self.warn.configure(text='\n'.join(p['warnings']))
+        self.ok_btn.set_enabled(bool(p['name']) and os.path.isdir(root) and
+                                not self.busy)
         self.status.configure(text='Folder layout: MPS_10 / ALL_DATA2 / '
                               '<Name> (as the MPS-10 writes it)')
         return p
@@ -533,12 +553,17 @@ class UsbExportDialog(_Dialog):
                 'Save to USB', '"%s" is already on the drive.\nReplace it?'
                 % p['name'], parent=self):
             return
+        if p['no_wav'] and not messagebox.askyesno(
+                'Save to USB', '%d sample(s) in this bank have no WAV file. '
+                'If the MPS-10 refuses the import, it clears its own user '
+                'data.\n\nSave it anyway?' % p['no_wav'], icon='warning',
+                default='no', parent=self):
+            return
         root = U.drive_root(self.root.get())
         if self.busy:
             return
         self.busy, self.stop = True, False
-        self.ok_btn.enabled = False
-        self.ok_btn.draw()
+        self.ok_btn.set_enabled(False)
 
         def prog(done, total):
             try:
@@ -563,8 +588,7 @@ class UsbExportDialog(_Dialog):
                 return messagebox.showerror('Save to USB', str(e),
                                             parent=self.app)
             messagebox.showerror('Save to USB', str(e), parent=self)
-            self.ok_btn.enabled = True
-            self.ok_btn.draw()
+            self.ok_btn.set_enabled(True)
             return
         self.busy = False
         self.destroy()
@@ -645,13 +669,18 @@ class RenameDialog(_Dialog):
     def run(self):
         app = self.app
         buf = app.bank.buf[self.kind]
-        app.label_next('Rename %d' % len(self.ids))
-        for i, new in zip(self.ids, self.new_names()):
-            if new:
-                F.set_field(buf, F.record_offset(self.kind, i), 'name', new,
-                            24)
+        todo = [(i, new) for i, old, new in zip(self.ids, self.names,
+                                                self.new_names())
+                if new and new != old]
+        if not todo:
+            self.destroy()
+            return app.flash('No names changed.')
+        app.label_next('Rename %d' % len(todo))
+        for i, new in todo:
+            F.set_field(buf, F.record_offset(self.kind, i), 'name', new, 24)
         app.bank.mark_dirty(self.kind)
         self.destroy()
+        app.flash('Renamed %d.' % len(todo))
         app.after_param_change(None, rebuild=True)
         if self.done:
             self.done()

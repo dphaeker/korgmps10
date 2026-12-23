@@ -175,7 +175,10 @@ class DataTable(tk.Frame):
         v = simpledialog.askstring(spec.label(key), 'New value:',
                                    parent=self)
         if v is not None:
-            self.apply_text(key, ids, v)
+            try:
+                self.apply_text(key, ids, v)
+            except ValueError as err:
+                self.app.flash(str(err))
 
     def apply_text(self, key, ids, txt):
         self.apply(key, ids, self.spec.parse(key, txt))
@@ -218,21 +221,26 @@ class DataTable(tk.Frame):
                 em.add_command(label=spec.label(key) + '...',
                                command=lambda k=key: self.edit(k, ids))
                 if spec.has_default(key):
+                    same = all(spec.raw(i, key) == spec.default(i, key)
+                               for i in ids)
                     dm.add_command(label='%s (%s)' % (
                         spec.label(key), spec.fmt_default(ids[0], key)),
+                        state='disabled' if same else 'normal',
                         command=lambda k=key: self.defaults(k, ids))
             m.add_cascade(label='Edit %s' % word, menu=em)
             m.add_cascade(label='Set to default', menu=dm)
         for item in spec.actions(ids):
             if item is None:
                 m.add_separator()
-            elif isinstance(item[1], list):
+                continue
+            state = 'normal' if len(item) < 3 or item[2] else 'disabled'
+            if isinstance(item[1], list):
                 sm = Menu(m, tearoff=0)
                 for lab, fn in item[1]:
                     sm.add_command(label=lab, command=fn)
-                m.add_cascade(label=item[0], menu=sm)
+                m.add_cascade(label=item[0], menu=sm, state=state)
             else:
-                m.add_command(label=item[0], command=item[1])
+                m.add_command(label=item[0], command=item[1], state=state)
         self._ctx = m
         try:
             m.tk_popup(e.x_root, e.y_root)
@@ -302,6 +310,8 @@ class TableSpec(object):
         return None
 
     def actions(self, ids):
+        """Right-click items: (label, command or [(label, command)...]
+        [, whether it can be used now]); None = a line."""
         return []
 
     def open(self, ids):
@@ -361,10 +371,10 @@ class KitSpec(TableSpec):
                 ('Copy kit', lambda: (app.library.lists['kit'].show(ids[0]),
                                       setattr(app, 'focus_area', 'lib:kit'),
                                       app.copy())),
-                ('Paste kit over these', lambda: [app.paste_kit(
-                    app.clip, k) for k in ids] if app.clip and
-                    app.clip['kind'] == 'kit' else app.flash(
-                        'Copy a kit first.'))]
+                ('Paste kit over %s' % ('this one' if len(ids) == 1 else
+                                        'these'),
+                 lambda: [app.paste_kit(app.clip, k) for k in ids],
+                 bool(app.clip) and app.clip['kind'] == 'kit')]
         if len(ids) == 2:
             acts.append(('Compare these two kits', lambda: CompareWindow(
                 app, 'kit', ids[0], ids[1])))
@@ -378,8 +388,7 @@ class KitSpec(TableSpec):
                   lambda: app.save_kit_template(ids[0])),
                  ('Arrange by kit template', [
                      (n, lambda n=n: [app.arrange_kit(k, n) for k in ids])
-                     for n in sorted(app.templates)] or
-                  [('(no templates yet)', lambda: None)]),
+                     for n in sorted(app.templates)], bool(app.templates)),
                  None,
                  ('Delete (reset to Init Kit)...',
                   lambda: app.delete_kits(ids))]
@@ -482,8 +491,7 @@ class InstSpec(TableSpec):
                      (p[0], lambda p=p: app.apply_vel_preset(ids, p))
                      for p in F2.VEL_PRESETS]),
                  None,
-                 ('Delete...', lambda: [app.delete_item('inst', i)
-                                        for i in sorted(ids, reverse=True)])]
+                 ('Delete...', lambda: app.delete_insts(ids))]
         return acts
 
 
@@ -614,13 +622,18 @@ class PadSpec(TableSpec):
                 fn()
                 self.table.refresh()
             return run
+        on = [p for p in ids if app.pad_inst_number(p)]
+        c = app.clip
         return [None,
                 ('Turn OFF', lambda: ([app.set_pad_inst(p, 0) for p in ids],
-                                      self.table.refresh())),
+                                      self.table.refresh()), on),
                 ('Turn ON', lambda: ([app.toggle_pad(p) for p in ids
                                       if not app.pad_inst_number(p)],
-                                     self.table.refresh())),
-                ('Copy', pads(app.copy)), ('Paste', pads(app.paste))]
+                                     self.table.refresh()),
+                 len(on) < len(ids)),
+                ('Copy', pads(app.copy)),
+                ('Paste', pads(app.paste),
+                 bool(c) and c['kind'] in ('pads', 'inst', 'sample'))]
 
 
 class TablesWindow(tk.Toplevel):
@@ -759,8 +772,12 @@ class CompareWindow(tk.Toplevel):
     def copy_rows(self, src, dst):
         keys = self.tree.selection()
         s, d = self.pick(src), self.pick(dst)
-        if not keys or s is None or d is None or s == d:
-            return
+        if s is None or d is None or s == d:
+            return self.count.configure(text='Choose two different items')
+        if not keys:
+            return self.count.configure(
+                text='Click the rows to copy first' if
+                self.tree.get_children() else 'No differences to copy')
         app = self.app
         buf = app.bank.buf[self.kind]
         app.label_next('Copy %d field%s %s → %s' % (

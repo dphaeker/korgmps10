@@ -165,6 +165,13 @@ def plan(bank, root, name):
         w.append('No MPS_10 folder on this drive yet. The manual says to '
                  'format the drive on the MPS-10 first; the folders will be '
                  'created anyway.')
+    lost = bank.samples_without_wav()
+    info['no_wav'] = len(lost)
+    if lost:
+        w.append('%d sample(s) have no WAV file in the bank (%s): the MPS-10 '
+                 'may refuse the import.' % (len(lost), ', '.join(
+                     '%04d' % i for i in lost[:8]) +
+                     (' ...' if len(lost) > 8 else '')))
     if info['exists']:
         w.append('%s already exists on the drive and will be replaced.'
                  % name)
@@ -264,6 +271,8 @@ def verify(folder, bank=None):
     there at the same size.
     [] when the folder looks complete."""
     out = []
+    if not os.path.isdir(folder):
+        return ['no such folder: %s' % folder]
     for kind, fn in sorted(MBK.Bank.FILES.items()):
         path = os.path.join(folder, fn)
         if not os.path.exists(path):
@@ -272,7 +281,10 @@ def verify(folder, bank=None):
             continue
         with open(path, 'rb') as fh:
             data = fh.read()
-        if not F.verify_checksum(data):
+        why = F.file_problem(kind, data)
+        if why:
+            out.append('%s %s' % (fn, why))
+        elif not F.verify_checksum(data):
             out.append('%s: wrong checksum' % fn)
     if not os.path.isdir(os.path.join(folder, 'LOOPER', 'TRACK')):
         out.append('missing LOOPER/TRACK folder')
@@ -310,6 +322,9 @@ def main(argv):
     """python3 utilities/mps10_usb.py verify <exported bank> [<source bank>]"""
     if len(argv) < 3 or argv[1] != 'verify':
         print(main.__doc__)
+        return 2
+    if len(argv) > 3 and not os.path.isdir(argv[3]):
+        print('No such folder: %s' % argv[3])
         return 2
     bank = MBK.Bank(argv[3], backup_on_load=False) if len(argv) > 3 else None
     problems = verify(argv[2], bank)

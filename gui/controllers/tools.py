@@ -25,7 +25,7 @@ class ToolsMixin(object):
 
     # ---- tables, sounds, WAV edits, templates, levels ----------------------
     def open_tables(self, tab=0):
-        if self.bank is None:
+        if not self.need_bank():
             return None
         w = self.tables_win
         if w is not None and w.winfo_exists():
@@ -67,7 +67,13 @@ class ToolsMixin(object):
             keep = os.path.join(trash, '%s_%d_%s' % (
                 time.strftime('%Y%m%d_%H%M%S'), self._wav_serial,
                 os.path.basename(path)))
-            shutil.copy2(path, keep)
+            try:
+                shutil.copy2(path, keep)
+            except OSError as e:            # disk full: leave the WAV alone
+                err = str(e)
+                if os.path.exists(keep):
+                    os.remove(keep)
+                continue
             try:
                 _n, rate = WT.frames_and_rate(path)
                 if how == 'normalize':
@@ -101,7 +107,10 @@ class ToolsMixin(object):
         if crop_saved:
             # the WAV's length and the record's End must stay in step on
             # disk, so a crop writes the sample file at once
-            self.bank.save_kind('sample')
+            try:
+                self.bank.save_kind('sample')
+            except OSError as e:
+                err = 'NOT SAVED, press WRITE: %s' % e
         if hasattr(self.bank, 'build_wav_map'):
             self.bank.build_wav_map()
         word = {'normalize': 'Normalize', 'fade_in': 'Fade in',
@@ -118,7 +127,7 @@ class ToolsMixin(object):
         """Raise the quiet drums (hi-hats, rides...) of kits *ks* (default:
         the current kit) by changing their WAVs, one gain per INST, and
         make INSTs whose soft hits are silent play from velocity 1."""
-        if self.bank is None or not self.bank.is_loaded('instrument'):
+        if not self.need_bank('kit', 'instrument'):
             return None
         ks = [self.kit_idx] if ks is None else list(ks)
         insts = []

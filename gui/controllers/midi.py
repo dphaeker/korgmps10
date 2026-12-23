@@ -105,6 +105,15 @@ class MidiMixin(object):
         return self.midi is not None and \
             self.midi_info.get('state') == 'ok'
 
+    def midi_can(self, what):
+        """Whether the 'kit' / 'inst' device actions can work now."""
+        if not self.midi_ready() or self.bank is None:
+            return False
+        if what == 'inst':
+            return self.bank.is_loaded('instrument') and \
+                self.inst_idx in self.bank.valid_indices('instrument')
+        return self.bank.is_loaded('kit')
+
     def _midi_check_answer(self, c):
         self._midi_ask_job = None
         if self.midi is c and self.midi_info.get('state') == 'waiting':
@@ -118,6 +127,10 @@ class MidiMixin(object):
     def midi_disconnect(self, quiet=False):
         c, self.midi = self.midi, None
         if not quiet:
+            if c is None:
+                self.flash('Stopped waiting for the MPS-10.' if
+                           self._midi_lost else 'The MPS-10 is not '
+                           'connected.')
             self._midi_lost = None
         self._aud_notes = self._aud_snap = None
         for job in ('_midi_job', '_midi_poll_job', '_midi_ask_job',
@@ -135,6 +148,7 @@ class MidiMixin(object):
             self._update_conn_ui()
 
     def _update_conn_ui(self):
+        self.update_menus()
         try:
             state = self.midi_info.get('state') if self.midi else None
             if self._midi_lost:
@@ -323,18 +337,33 @@ class MidiMixin(object):
             self.flash('Connect to the MPS-10 first (Device > Connected '
                        'mode).')
             return False
-        return self.bank is not None
+        return self.need_bank()
+
+    def _midi_try(self, fn, *args):
+        """Send something; False (and a message) when the cable was pulled
+        or the port died."""
+        try:
+            fn(*args)
+            return True
+        except Exception as e:              # rtmidi has its own errors
+            self.flash('Could not reach the MPS-10: %s. Check the USB cable '
+                       'and connect again.' % e, 10000)
+            return False
+
+    def midi_send_now(self):
+        if self._need_midi() and self.need_bank('kit'):
+            self.midi_push(force=True)
 
     def midi_get_kit(self):
-        if self._need_midi():
-            self._midi_want_kit = True
-            self.midi.request_current_kit()
+        if self._need_midi() and self.need_bank('kit'):
+            self._midi_want_kit = self._midi_try(
+                self.midi.request_current_kit)
 
     def midi_write_inst(self, ask=True):
-        if not self._need_midi():
+        if not self._need_midi() or not self.need_bank('instrument'):
             return False
         ii = self.inst_idx
-        if ii is None:
+        if ii not in self.bank.valid_indices('instrument'):
             return self.flash('Pick a user INST first.')
         name = F.read_name(self.bank.buf['instrument'], 'instrument', ii)
         if ask and not messagebox.askyesno(
@@ -343,12 +372,14 @@ class MidiMixin(object):
                 'Its samples must already be on the device (samples cannot '
                 'go over MIDI).' % (ii, name, ii), parent=self):
             return False
-        self.midi.write_inst(ii, self._inst_record(ii))
+        if not self._midi_try(self.midi.write_inst, ii,
+                              self._inst_record(ii)):
+            return False
         self.flash('Wrote INST U%04d to the MPS-10.' % ii)
         return True
 
     def midi_write_kit(self, ask=True):
-        if not self._need_midi():
+        if not self._need_midi() or not self.need_bank('kit'):
             return False
         k = self.kit_idx
         name = F.read_name(self.bank.buf['kit'], 'kit', k)
@@ -358,6 +389,7 @@ class MidiMixin(object):
                 'The INSTs it uses are not written: use "Write this INST" '
                 'for those.' % (k + 1, name, k + 1), parent=self):
             return False
-        self.midi.write_kit(k, self._kit_record(k))
+        if not self._midi_try(self.midi.write_kit, k, self._kit_record(k)):
+            return False
         self.flash('Wrote kit U%03d to the MPS-10.' % (k + 1))
         return True

@@ -100,7 +100,11 @@ def parse(kind, f, v):
     if m and f.kind == 'u16':      # U3 = user INST 3, S12 = user sample 12
         base = F.INST_USER_BASE if m.group(1).upper() == 'U' \
             else F.SAMPLE_USER_BASE
-        return base + int(m.group(2))
+        n = int(m.group(2))
+        last = F.INST_COUNT if base == F.INST_USER_BASE else F.SAMPLE_COUNT
+        if n >= last:
+            raise ValueError('%s: 0-%d' % (m.group(1).upper(), last - 1))
+        return base + n
     return f.parse(t)
 
 

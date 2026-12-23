@@ -46,6 +46,8 @@ class BlockMixin(object):
 
     def target_cells(self):
         """The picked blocks, else the current one: [(layer, col)]."""
+        if self.inst_idx is None or not self.bank.is_loaded('instrument'):
+            return []
         rows = self.layout_rows()
         on = self.on_layers(rows)
         sel = {(r, c) for r, c in self.sel_blocks

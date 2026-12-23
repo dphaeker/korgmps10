@@ -183,7 +183,10 @@ class Player(object):
             return False
         if self.kind == 'winsound':
             self.playing = []
-        proc = self._start(path, gain, loop)
+        try:
+            proc = self._start(path, gain, loop)
+        except (OSError, RuntimeError):     # player gone, or a bad file
+            return False
         self.playing.append({'proc': proc, 'pad': pad, 'path': path,
                              'gain': gain, 'loop': loop})
         return True

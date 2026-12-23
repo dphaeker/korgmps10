@@ -148,6 +148,18 @@ class Param:
     def selectable(self):
         return self.kind not in ('info', 'header')
 
+    def takes(self, kind, v):
+        """Whether a copied value *v* of a *kind* parameter fits here."""
+        if kind != self.kind:
+            return False
+        if kind == 'num':
+            return self.lo <= v <= self.hi
+        if kind == 'enum':
+            return v in [o[0] for o in self.opts]
+        if kind == 'pick':
+            return v in [c[0] for c in self.choices()]
+        return True
+
     def display(self):
         if self.kind in ('header',):
             return ''
@@ -230,11 +242,22 @@ class PanelButton(tk.Canvas):
         self.lit, self.led_color = lit, color
         self.draw()
 
+    def set_enabled(self, on):
+        """A greyed-out button does nothing when clicked."""
+        if bool(on) != self.enabled:
+            self.enabled = bool(on)
+            self.configure(cursor='hand2' if on else '')
+            self.draw()
+
     def _press(self, _e):
+        if not self.enabled:
+            return
         self._down = True
         self.draw()
 
     def _release(self, e):
+        if not self.enabled:
+            return
         self._down = False
         self.draw()
         if 0 <= e.x <= self.w and 0 <= e.y <= self.h + 12 and self.command:
@@ -253,13 +276,24 @@ class FlatButton(tk.Label):
                          font=font or (FONT, 10, 'bold'), padx=10, pady=5,
                          cursor='hand2', width=width or 0)
         self.command, self.lit, self.lit_color = command, False, lit_color
-        self._hover = False
+        self._hover, self.enabled = False, True
         self.bind('<Enter>', lambda e: self._set_hover(True))
         self.bind('<Leave>', lambda e: self._set_hover(False))
-        self.bind('<ButtonPress-1>', lambda e: self.configure(bg=self.DOWN))
+        self.bind('<ButtonPress-1>', lambda e: self.enabled and
+                  self.configure(bg=self.DOWN))
         self.bind('<ButtonRelease-1>', self._release)
 
+    def set_enabled(self, on):
+        """A greyed-out button does nothing when clicked."""
+        self.enabled = bool(on)
+        # a disabled Label is drawn in disabledforeground, whatever its fg
+        self.configure(state='normal' if on else 'disabled',
+                       disabledforeground='#66666c',
+                       cursor='hand2' if on else '', bg=self._colour())
+
     def _colour(self):
+        if not self.enabled:
+            return self.BG
         if self.lit:
             return self.lit_color
         return self.HOVER if self._hover else self.BG
@@ -269,6 +303,8 @@ class FlatButton(tk.Label):
         self.configure(bg=self._colour())
 
     def _release(self, e):
+        if not self.enabled:
+            return
         self.configure(bg=self._colour())
         if 0 <= e.x <= self.winfo_width() and 0 <= e.y <= self.winfo_height():
             self.command()
@@ -554,8 +590,10 @@ class ParamList(tk.Frame):
 
     def _ctx(self, k, e):
         """Right-click a parameter: edit, set to default, copy / paste."""
-        self.select(k)
         p = self.params[k]
+        if not p.selectable:            # a heading or a line of text
+            return 'break'
+        self.select(k)
         app = self.app
         m = Menu(self, tearoff=0)
         if p.kind == 'action':
@@ -578,16 +616,19 @@ class ParamList(tk.Frame):
                 dv, shown = None, None
             if dv is not None:
                 m.add_command(label='Set to default (%s)' % shown,
+                              state='disabled' if p.get() == dv else 'normal',
                               command=lambda: (p.set(dv),
                                                app.after_param_change(p)))
         if p.kind not in ('action', 'info', 'header') and p.get:
             m.add_separator()
             m.add_command(label='Copy value',
-                          command=lambda: setattr(app, 'value_clip',
-                                                  (p.kind, p.get())))
+                          command=lambda: (
+                              setattr(app, 'value_clip', (p.kind, p.get())),
+                              app.flash('Copied %s: %s' % (p.label,
+                                                           p.display()))))
             vc = getattr(app, 'value_clip', None)
             m.add_command(label='Paste value', state='normal' if vc and
-                          vc[0] == p.kind else 'disabled',
+                          p.takes(*vc) else 'disabled',
                           command=lambda: (p.set(vc[1]),
                                            app.after_param_change(p)))
         self._ctxm = m
@@ -708,8 +749,12 @@ class ParamList(tk.Frame):
                     else:
                         raw = p.parse(s) if p.parse else int(float(s))
                         p.set(clamp(raw, p.lo, p.hi))
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, OverflowError):
                     self.app.bell()
+                    self.app.after_idle(
+                        self.app.flash, '%s: "%s" is not a value it can '
+                        'have, so it was left as it was.' % (p.label, s),
+                        6000)
             ent.destroy()
             val.pack(side='left', padx=(2, 0))
             self.app.focus_set()

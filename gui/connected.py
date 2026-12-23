@@ -47,7 +47,7 @@ class ConnectedWindow(tk.Toplevel):
                                   state='readonly')
         self.cb_out.grid(row=0, column=1, sticky='w', pady=2)
         self.cb_in.grid(row=1, column=1, sticky='w', pady=2)
-        FlatButton(row, 'Refresh', self.scan, font=(FONT, 9, 'bold')).grid(
+        FlatButton(row, 'Refresh', self.rescan, font=(FONT, 9, 'bold')).grid(
             row=0, column=2, padx=6)
         self.btn = FlatButton(row, 'Connect', self.toggle,
                               font=(FONT, 10, 'bold'))
@@ -77,14 +77,17 @@ class ConnectedWindow(tk.Toplevel):
                    command=self._channel).pack(side='left', padx=6)
         row = tk.Frame(self, bg=LCD_BG)
         row.pack(fill='x', padx=12, pady=(8, 3))
-        for text, cmd in (('Send kit + INSTs now',
-                           lambda: app.midi_push(force=True)),
-                          ('Write INST to MPS-10...', app.midi_write_inst),
-                          ('Write kit to MPS-10...', app.midi_write_kit),
-                          ("Get MPS-10's kit", app.midi_get_kit),
-                          ('Pad trigger...', app.open_trigger)):
-            FlatButton(row, text, cmd, font=(FONT, 9, 'bold')).pack(
-                side='left', padx=(0, 6))
+        self.gated = []             # greyed out until connected
+        for text, cmd, needs in (
+                ('Send kit + INSTs now', app.midi_send_now, 'kit'),
+                ('Write INST to MPS-10...', app.midi_write_inst, 'inst'),
+                ('Write kit to MPS-10...', app.midi_write_kit, 'kit'),
+                ("Get MPS-10's kit", app.midi_get_kit, 'kit'),
+                ('Pad trigger...', app.open_trigger, None)):
+            b = FlatButton(row, text, cmd, font=(FONT, 9, 'bold'))
+            b.pack(side='left', padx=(0, 6))
+            if needs:
+                self.gated.append((b, needs))
         tk.Label(self, text=(
             'Kit switching needs "Enable Control/Program Change Tx/Rx" on '
             'the MPS-10 (UTILITY > MIDI).\nLive edits change what the '
@@ -106,6 +109,13 @@ class ConnectedWindow(tk.Toplevel):
         self.app.midi_set_opt('channel', ch)
         if self.app.midi is not None:
             self.app.midi.ch = ch - 1
+
+    def rescan(self):
+        self.scan()
+        n = len(self.cb_out['values'])
+        self.app.flash('Found %d MIDI port%s%s.' % (
+            n, '' if n == 1 else 's', '' if self.found else
+            ', none of them an MPS-10'))
 
     def scan(self):
         ins, outs = MIDI.list_ports(self.mido)
@@ -165,3 +175,8 @@ class ConnectedWindow(tk.Toplevel):
             self.status.configure(text='○ Not connected', fg=LCD_DIM)
         self.btn.configure(text='Disconnect' if app.midi is not None
                            else 'Connect')
+        self.gate()
+
+    def gate(self):
+        for b, needs in self.gated:
+            b.set_enabled(self.app.midi_can(needs))

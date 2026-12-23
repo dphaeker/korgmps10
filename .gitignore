@@ -1,5 +1,6 @@
 # Personal, machine-specific settings (folder paths) — never commit.
 settings.json
+settings.json.bad
 
 # Python bytecode
 __pycache__/

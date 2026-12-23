@@ -8,6 +8,7 @@ import wave
 from tkinter import simpledialog
 
 import mps10_format as F
+import mps10_import as MI
 
 from .theme import (
     FONT, F_LCD_S, LCD_BG, LCD_CURSOR, LCD_CYAN, LCD_DIM, LCD_FG, MAGENTA,
@@ -30,6 +31,7 @@ class WaveEditor(tk.Toplevel):
                                   app.winfo_rooty() + 80))
         bar = tk.Frame(self, bg=PANEL_BG)
         bar.pack(fill='x', padx=8, pady=6)
+        self.btns = []              # greyed out when there is no WAV
         for text, cmd in (('Zoom +', lambda: self.zoom(0.5)),
                           ('Zoom -', lambda: self.zoom(2.0)),
                           ('Fit', self.fit), ('Play', self.play),
@@ -37,8 +39,9 @@ class WaveEditor(tk.Toplevel):
                           ('Fade out...', lambda: self.fade('fade_out')),
                           ('Normalize', lambda: self.edit('normalize')),
                           ('Crop to S-E', self.crop)):
-            FlatButton(bar, text, cmd, font=(FONT, 9, 'bold')).pack(
-                side='left', padx=(0, 4))
+            b = FlatButton(bar, text, cmd, font=(FONT, 9, 'bold'))
+            b.pack(side='left', padx=(0, 4))
+            self.btns.append(b)
         self.info = tk.Label(bar, text='', bg=PANEL_BG, fg=LCD_FG,
                              font=F_LCD_S)
         self.info.pack(side='right')
@@ -76,7 +79,8 @@ class WaveEditor(tk.Toplevel):
             b.buf['sample'], 'sample', self.si)))
         self.samples = []
         self.n = 1
-        if self.path and os.path.exists(self.path):
+        if self.path and os.path.exists(self.path) and \
+                not MI.wav_problem(self.path):
             w = wave.open(self.path)
             n, ch, sw = w.getnframes(), w.getnchannels(), w.getsampwidth()
             data = w.readframes(n)
@@ -91,6 +95,8 @@ class WaveEditor(tk.Toplevel):
                                                signed=True) / full
                                 for o in range(0, n * frame, frame)]
             self.n = max(1, n)
+        for b in self.btns:
+            b.set_enabled(bool(self.samples))
         self.cut = self.get(28)
         self.fit()
 

@@ -199,6 +199,15 @@ and a Mac or Windows computer. Set aside half an hour the first time.
   back the way it was.
 - **The drive doesn't show up on the MPS-10:** format it on the MPS-10
   (step 2.1). Some drives don't work with the MPS-10, so try another one.
+- **"This is not an MPS-10 bank" or "cut short" when opening:** pick the
+  folder with your export's name inside `MPS_10/ALL_DATA2` (picking the drive
+  itself works when it holds only one bank). "Cut short" means a file was not
+  copied completely, so copy the folder from the drive again.
+- **A WAV is skipped as "32-bit float":** export it from your music program
+  as 24-bit PCM.
+- **`settings.json` is not used after you edited it:** there is a typo in it.
+  In Windows paths write `/` or `\\` instead of `\`. The editor keeps the
+  broken file as `settings.json.bad`.
 - **`python3` or `py` is "not found":** Python isn't installed yet, or on
   Windows "Add python.exe to PATH" wasn't ticked. Run the installer again.
 - **Undo an edit on the computer:** **File > Revert unsaved edits** throws away unsaved
