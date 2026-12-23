@@ -129,6 +129,8 @@ class FileMixin(object):
     def _sample_number(self, kind, raw):
         if kind == 'sample':
             return F.SAMPLE_USER_BASE + raw
+        if kind == 'fsample':
+            return raw                  # factory sample: its own number
         return MI.add_sample(self.bank, raw, 0x80, None, [])
 
     def _inst_from_sample(self, name, num):

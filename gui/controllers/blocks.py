@@ -152,7 +152,8 @@ class BlockMixin(object):
         Chooser(self, 'Sample%s for %d block%s' % (
             '' if one else 's', len(cells), '' if one else 's'),
             self.sample_choices(), None,
-            lambda v: self.set_blocks_samples(v, cells), multi=True)
+            lambda v: self.set_blocks_samples(v, cells), multi=True,
+            on_preview=self.preview_sample)
 
     def set_blocks_samples(self, nums, cells=None):
         """One sample: onto every picked block. Several: the first onto the

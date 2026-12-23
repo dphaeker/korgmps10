@@ -29,6 +29,14 @@ directly on the `.dat` files of an "All User Data" export
   over USB, picking a kit in the editor switches the device's kit, and kit
   and INST edits play on the device as you make them. Needs
   `pip3 install mido python-rtmidi`.
+- **Factory sounds** (library FACTORY tab): the MPS-10's built-in INSTs and
+  samples by category, like Korg's web editor. Their names come from the
+  device itself: connect it and pick Device > Read factory sounds from the
+  MPS-10 once (a minute or two; kept in `factory_catalog.json`). Click one
+  to hear it on the MPS-10, drag a factory INST onto a pad, or a factory
+  sample onto a LAYOUT block to mix it with your own samples in a user
+  INST. The block's sample picker lists them too, and plays whatever you
+  move to (your WAVs on the computer, factory samples on the device).
 - **Pad trigger settings** (Device > Pad trigger settings): Sensitivity,
   Threshold, Retrigger, XTalk Cancel and the per-pad velocity **Curve**
   (Linear, Exp1, Exp2, Log1, Log2, Spline, Loud1, Loud2), which the MPS-10's
@@ -47,8 +55,10 @@ directly on the `.dat` files of an "All User Data" export
 - **Drag and drop.** Drag a sample, WAV file or INST onto a pad, a sample
   onto a layout block, velocity points on the velocity graph, and blocks
   around the layout grid.
-- **Hear it.** Click a pad to hear it through the computer's speakers.
-  STOP ALL (or Space) stops loops.
+- **Hear it.** Click a pad to hear it through the computer's speakers (a
+  pad with a factory INST plays on the connected MPS-10). Click a WAV in
+  the FILES tab to hear it. STOP ALL (or Space) stops loops, on the device
+  too.
 - **Build from WAVs.** New INST from 1-16 WAVs (velocity layers and round
   robins detected from file names), import a whole drum library folder into
   INSTs and kits (pads 1-10 first, hi-hats choke each other), or import an
@@ -232,6 +242,14 @@ Show or change pad trigger settings in a bank (or a `.syx` Utility dump):
 python3 utilities/mps10_trigger.py show /path/to/bank
 python3 utilities/mps10_trigger.py set  /path/to/bank 10 curve=Log2 sens=100 thr=0 xtalk=off
 python3 utilities/mps10_trigger.py set  /path/to/bank all xtalk=off
+```
+
+List the factory sounds, or read their names from a connected MPS-10
+without the editor:
+
+```bash
+python3 utilities/mps10_factory.py read
+python3 utilities/mps10_factory.py show snare
 ```
 
 Take or list backups by hand:

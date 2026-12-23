@@ -16,3 +16,7 @@ _probe_*.py
 .DS_Store
 # Editor logs (one per run, newest 10 kept)
 output/
+
+# Factory sound names read from your MPS-10 (Device > Read factory sounds)
+factory_catalog.json
+factory_catalog.json.tmp

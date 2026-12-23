@@ -242,7 +242,8 @@ class PadMixin(object):
             return
         p = self.pad_idx if p is None else p
         Chooser(self, 'INST for %s' % PAD_LONG[p], self.inst_choices(),
-                self.pad_inst_number(p), lambda v: self.set_pad_inst(p, v))
+                self.pad_inst_number(p), lambda v: self.set_pad_inst(p, v),
+                on_preview=lambda v: self.preview_inst(v, p))
 
     def pad_menu(self, p, e):
         if self.bank is None or not self.bank.is_loaded('kit'):
